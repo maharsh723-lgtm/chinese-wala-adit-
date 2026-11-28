@@ -742,7 +742,7 @@ function initApp() {
     // OWNER SETTINGS: MENU MANAGEMENT (ADD / EDIT / COST)
     // =====================================================
     const DEFAULT_MENU_SEGMENTS = [
-        'Noodles', 'Rice', 'Chinese Starters', 'French Fries', 'Momos',
+        'Noodles', 'Chinese Starters', 'Rice', 'French Fries', 'Momos',
         'Cold Drinks', 'Chai Coffee', 'Breakfast', 'Pizza', 'Burger',
         'Sandwich', 'Garlic Bread', 'Gujarati Thali'
     ];
@@ -11254,7 +11254,15 @@ function initApp() {
             if (!p.category) return;
             categoryCounts.set(p.category, (categoryCounts.get(p.category) || 0) + 1);
         });
-        const categories = [...categoryCounts.keys()];
+        const segOrder = typeof DEFAULT_MENU_SEGMENTS !== 'undefined' ? DEFAULT_MENU_SEGMENTS : [];
+        const categories = [...categoryCounts.keys()].sort((a, b) => {
+            const idxA = segOrder.indexOf(a);
+            const idxB = segOrder.indexOf(b);
+            if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+            if (idxA !== -1) return -1;
+            if (idxB !== -1) return 1;
+            return String(a).localeCompare(String(b));
+        });
 
         if (dropdownLabel) {
             dropdownLabel.textContent = posSelectedCategory === 'all' ? 'All Items' : posSelectedCategory;
@@ -11359,12 +11367,26 @@ function initApp() {
         if (!grid) return;
         
         const searchVal = (document.getElementById("posProductSearch")?.value || "").toLowerCase();
-        
-        const filtered = posProducts.filter(p => {
-            const matchesCategory = posSelectedCategory === 'all' || p.category === posSelectedCategory;
-            const matchesSearch = p.name.toLowerCase().includes(searchVal) || p.category.toLowerCase().includes(searchVal);
-            return matchesCategory && matchesSearch;
-        });
+        const segOrder = typeof DEFAULT_MENU_SEGMENTS !== 'undefined' ? DEFAULT_MENU_SEGMENTS : [];
+
+        const filtered = (posProducts || [])
+            .filter(p => {
+                const matchesCategory = posSelectedCategory === 'all' || p.category === posSelectedCategory;
+                const matchesSearch = p.name.toLowerCase().includes(searchVal) || p.category.toLowerCase().includes(searchVal);
+                return matchesCategory && matchesSearch;
+            })
+            .slice()
+            .sort((a, b) => {
+                const idxA = segOrder.indexOf(a.category);
+                const idxB = segOrder.indexOf(b.category);
+                if (idxA !== idxB) {
+                    if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+                    if (idxA !== -1) return -1;
+                    if (idxB !== -1) return 1;
+                    return String(a.category || '').localeCompare(String(b.category || ''));
+                }
+                return 0;
+            });
         
         if (filtered.length === 0) {
             grid.innerHTML = `

@@ -1203,7 +1203,7 @@ const seededPosProducts = [
   { id: "cw-bf-18", name: "Sev Khamani", category: "Breakfast", price: 25.00, image: "https://images.unsplash.com/photo-1601050690597-df056fb4ce78?q=80&w=300&auto=format&fit=crop", isVeg: 1, isPopular: 0, isFavorite: 0, stock: 100 },
 
   // --- Pizza ---
-  { id: "cw-pz-1", name: "Margariba Pizza", category: "Pizza", price: 99.00, image: "https://images.unsplash.com/photo-1513104890138-7c749659a591?q=80&w=300&auto=format&fit=crop", isVeg: 1, isPopular: 1, isFavorite: 0, stock: 100 },
+  { id: "cw-pz-1", name: "Margarita Pizza", category: "Pizza", price: 99.00, image: "https://images.unsplash.com/photo-1513104890138-7c749659a591?q=80&w=300&auto=format&fit=crop", isVeg: 1, isPopular: 1, isFavorite: 0, stock: 100 },
   { id: "cw-pz-2", name: "Tandoori Pizza", category: "Pizza", price: 99.00, image: "https://images.unsplash.com/photo-1513104890138-7c749659a591?q=80&w=300&auto=format&fit=crop", isVeg: 1, isPopular: 1, isFavorite: 0, stock: 100 },
   { id: "cw-pz-3", name: "Butter Garlic Pizza", category: "Pizza", price: 99.00, image: "https://images.unsplash.com/photo-1513104890138-7c749659a591?q=80&w=300&auto=format&fit=crop", isVeg: 1, isPopular: 0, isFavorite: 0, stock: 100 },
   { id: "cw-pz-4", name: "Eggsotic Pizza", category: "Pizza", price: 109.00, image: "https://images.unsplash.com/photo-1513104890138-7c749659a591?q=80&w=300&auto=format&fit=crop", isVeg: 1, isPopular: 0, isFavorite: 0, stock: 100 },
@@ -2848,6 +2848,16 @@ function repairPosProductImages() {
   }
 }
 
+function syncPrintedMenuSpellings() {
+  try {
+    db.prepare("UPDATE pos_products SET name = 'Margarita Pizza' WHERE id = 'cw-pz-1' AND lower(name) = 'margariba pizza'").run();
+    db.prepare("UPDATE pos_products SET name = 'Eggsotic Pizza' WHERE id = 'cw-pz-4' AND lower(name) = 'eggzotic pizza'").run();
+  } catch (err) {
+    console.error('Error syncing printed menu names:', err);
+  }
+}
+
+syncPrintedMenuSpellings();
 repairPosProductImages();
 
 module.exports = { db, dbReady, getEstimatedUnitCost, syncAndRepairInventoryUnitCosts, resolveMenuItemImage };
