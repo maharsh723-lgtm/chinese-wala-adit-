@@ -1698,36 +1698,41 @@ function initApp() {
         const todayStr = getTodayDateStr();
 
         if (true) {
+            const matchesCurrentStore = (s) => currentStore === "All" || s === currentStore;
             // 1. Live Sales Today (Sum of active non-refunded/non-deleted grandTotal for today)
-            const storeOrdersToday = posOrders.filter(o => o.store === currentStore && (o.date === todayStr || (o.timestamp && o.timestamp.startsWith(todayStr))) && o.status !== 'Refunded' && o.status !== 'Cancelled' && o.status !== 'Deleted' && o.status !== 'Active');
+            const storeOrdersToday = posOrders.filter(o => matchesCurrentStore(o.store) && (o.date === todayStr || (o.timestamp && o.timestamp.startsWith(todayStr))) && o.status !== 'Refunded' && o.status !== 'Cancelled' && o.status !== 'Deleted' && o.status !== 'Active');
             const liveSalesToday = storeOrdersToday.reduce((sum, o) => sum + (parseFloat(o.grandTotal) || 0), 0);
 
             // 2. Food Cost % (COGS % based on actual item recipes rawCost vs sales)
             let cogsToday = 0;
             storeOrdersToday.forEach(order => {
-                order.items.forEach(item => {
-                    const recipe = recipes.find(r => r.name === item.productName);
-                    const rawCost = recipe ? recipe.rawCost : (item.price * 0.32);
-                    cogsToday += item.quantity * rawCost;
+                const itemsForOrder = (order.items && Array.isArray(order.items) && order.items.length > 0)
+                    ? order.items
+                    : (posOrderItems || []).filter(i => i.orderId === order.id);
+                itemsForOrder.forEach(item => {
+                    const pName = item.productName || item.name;
+                    const recipe = recipes.find(r => r.name === pName);
+                    const rawCost = recipe ? recipe.rawCost : ((parseFloat(item.price) || 0) * 0.32);
+                    cogsToday += (parseInt(item.quantity || item.qty || 1, 10) || 1) * rawCost;
                 });
             });
             const foodCostPct = liveSalesToday > 0 ? (cogsToday / liveSalesToday) * 100 : 0.0;
 
             // 3. Inventory Value (Live stock valuation)
-            const storeInventory = inventory.filter(inv => inv.store === currentStore);
+            const storeInventory = inventory.filter(inv => matchesCurrentStore(inv.store));
             const inventoryValue = storeInventory.reduce((sum, inv) => sum + (inv.stock * (inv.unitCost || 0)), 0);
 
             // 4. Wastage Cost (Live wastage cost logged today)
-            const storeWastage = wastage.filter(w => w.store === currentStore && w.date === todayStr);
+            const storeWastage = wastage.filter(w => matchesCurrentStore(w.store) && w.date === todayStr);
             const wasteCost = storeWastage.reduce((sum, w) => sum + (w.cost || 0), 0);
 
             // 5. Staff Attendance (Live percentage based on active shift punches today)
-            const storeStaff = Object.values(employees).filter(e => e.store === currentStore && e.roleKey !== "sm");
+            const storeStaff = Object.values(employees).filter(e => matchesCurrentStore(e.store) && e.roleKey !== "sm");
             const activeStaffCount = storeStaff.filter(e => e.activePunch).length;
             const attendancePct = storeStaff.length > 0 ? (activeStaffCount / storeStaff.length) * 100 : 0.0;
 
             // 6. SOP Compliance (Live completion percentage of SOP tasks)
-            const storeSops = sops.filter(s => s.store === currentStore);
+            const storeSops = sops.filter(s => matchesCurrentStore(s.store));
             const sopCompliance = storeSops.length > 0 
                 ? storeSops.reduce((sum, s) => sum + (s.completionPct || 0), 0) / storeSops.length
                 : 0.0;
@@ -4879,6 +4884,20 @@ function initApp() {
         return combined;
     };
 
+    function normalizeOrderModifiers(rawMods) {
+        if (Array.isArray(rawMods)) return rawMods;
+        if (typeof rawMods === 'string' && rawMods.trim()) {
+            try {
+                const parsed = JSON.parse(rawMods);
+                return Array.isArray(parsed) ? parsed : [];
+            } catch (e) {
+                return rawMods.trim() ? [rawMods.trim()] : [];
+            }
+        }
+        return [];
+    }
+    window.normalizeOrderModifiers = normalizeOrderModifiers;
+
     window.getOrderTableKey = function(order) {
         if (!order) return null;
         let tbl = order.tableName;
@@ -4932,9 +4951,15 @@ function initApp() {
 
         if (matching.length === 1) {
             const single = { ...matching[0] };
-            if (!single.items || !Array.isArray(single.items) || single.items.length === 0) {
-                single.items = (allItems || []).filter(i => i.orderId === single.id);
-            }
+            const rawSingleItems = (!single.items || !Array.isArray(single.items) || single.items.length === 0)
+                ? (allItems || []).filter(i => i.orderId === single.id)
+                : single.items;
+            single.items = (rawSingleItems || []).map(i => ({
+                ...i,
+                productName: i.productName || i.name || 'Item',
+                quantity: i.quantity || i.qty || 1,
+                modifiers: normalizeOrderModifiers(i.modifiers)
+            }));
             return single;
         }
 
@@ -5035,9 +5060,15 @@ function initApp() {
         if (matching.length === 0) return null;
         if (matching.length === 1) {
             const single = { ...matching[0] };
-            if (!single.items || !Array.isArray(single.items) || single.items.length === 0) {
-                single.items = (allItems || []).filter(i => i.orderId === single.id);
-            }
+            const rawSingleItems = (!single.items || !Array.isArray(single.items) || single.items.length === 0)
+                ? (allItems || []).filter(i => i.orderId === single.id)
+                : single.items;
+            single.items = (rawSingleItems || []).map(i => ({
+                ...i,
+                productName: i.productName || i.name || 'Item',
+                quantity: i.quantity || i.qty || 1,
+                modifiers: normalizeOrderModifiers(i.modifiers)
+            }));
             return single;
         }
 
@@ -10960,7 +10991,10 @@ function initApp() {
 
     function ensureSocketConnected() {
         if (!socket && typeof io !== 'undefined') {
-            socket = io(API_BASE || window.location.origin, { auth: { token: localStorage.getItem('bk_jwt_token') } });
+            socket = io(API_BASE || window.location.origin, {
+                transports: ['websocket', 'polling'],
+                auth: { token: localStorage.getItem('bk_jwt_token') }
+            });
             socket.on('stock_alert', (data) => {
                 showToast(`Low Stock Alert: ${data.label} in ${data.store}! Only ${data.stock} left.`);
                 syncStateFromServer(true);
@@ -13832,15 +13866,16 @@ function initApp() {
         if (order.tableName) text += `Table: ${order.tableName}\n`;
         text += `--------------------------------\n`;
         text += `*Items:*\n`;
-        order.items.forEach(item => {
+        (order.items || []).forEach(item => {
             let itemPrice = item.price;
-            if (item.modifiers && item.modifiers.length > 0) {
-                (item.modifiers || []).forEach(mName => {
+            const itemMods = normalizeOrderModifiers(item.modifiers);
+            if (itemMods.length > 0) {
+                itemMods.forEach(mName => {
                     const modInfo = posModifiers.find(m => m.name === mName);
                     if (modInfo) itemPrice += modInfo.price;
                 });
             }
-            text += `- ${item.productName} (x${item.quantity}) @ ₹${itemPrice.toFixed(2)} - Sub: ₹${(itemPrice * item.quantity).toFixed(2)}\n`;
+            text += `- ${item.productName || item.name} (x${item.quantity || item.qty || 1}) @ ₹${itemPrice.toFixed(2)} - Sub: ₹${(itemPrice * (item.quantity || item.qty || 1)).toFixed(2)}\n`;
         });
         text += `--------------------------------\n`;
         if (order.discount > 0) text += `Discount: -₹${order.discount.toFixed(2)}\n`;
@@ -13975,12 +14010,13 @@ function initApp() {
         
         let itemsHtml = '';
         order.items.forEach(item => {
-            const modsLine = item.modifiers && item.modifiers.length > 0 
-                ? `<div class="receipt-item-mods">+ ${item.modifiers.join(', ')}</div>`
+            const itemMods = normalizeOrderModifiers(item.modifiers);
+            const modsLine = itemMods.length > 0 
+                ? `<div class="receipt-item-mods">+ ${itemMods.join(', ')}</div>`
                 : '';
                 
             let itemPrice = parseFloat(item.price || 0);
-            (item.modifiers || []).forEach(mName => {
+            itemMods.forEach(mName => {
                 const modInfo = posModifiers.find(m => m.name === mName);
                 if (modInfo) itemPrice += parseFloat(modInfo.price || 0);
             });
@@ -14116,14 +14152,17 @@ function initApp() {
 
                                 <div class="receipt-divider"></div>
                                 <div style="font-weight:700; margin-bottom:8px; font-size:13px; text-align:center;">ITEMS TO PREPARE</div>
-                                ${items.map(item => `
+                                ${items.map(item => {
+                                    const itemMods = normalizeOrderModifiers(item.modifiers);
+                                    return `
                                     <div class="receipt-item-row" style="margin-bottom: 6px;">
                                         <div class="receipt-item-top" style="font-size: 15px; font-weight: 700;">
                                             <span>[ ${item.quantity || item.qty || 1} ] x ${item.productName || item.name || 'Item'}</span>
                                         </div>
-                                        ${item.modifiers && item.modifiers.length > 0 ? `<div class="receipt-item-mods" style="font-size: 13px; margin-left: 20px; font-weight: bold;">+ ${item.modifiers.join(', ')}</div>` : ''}
+                                        ${itemMods.length > 0 ? `<div class="receipt-item-mods" style="font-size: 13px; margin-left: 20px; font-weight: bold;">+ ${itemMods.join(', ')}</div>` : ''}
                                     </div>
-                                `).join('')}
+                                `;
+                                }).join('')}
                                 <div class="receipt-divider"></div>
                                 <div style="text-align:center; font-size:10px;">--- End of ${title} ---</div>
                             </div>
@@ -14211,8 +14250,9 @@ function initApp() {
         y += 4;
         
         order.items.forEach(item => {
+            const itemMods = normalizeOrderModifiers(item.modifiers);
             let itemPrice = item.price;
-            (item.modifiers || []).forEach(mName => {
+            itemMods.forEach(mName => {
                 const modInfo = posModifiers.find(m => m.name === mName);
                 if (modInfo) itemPrice += modInfo.price;
             });
@@ -14220,9 +14260,9 @@ function initApp() {
             doc.text(`${item.productName.substr(0,20)} x${item.quantity}`, 5, y);
             doc.text(`₹${sub.toFixed(2)}`, 75, y, { align: "right" });
             y += 4;
-            if (item.modifiers && item.modifiers.length > 0) {
+            if (itemMods.length > 0) {
                 doc.setFont("courier", "italic");
-                doc.text(`+ ${item.modifiers.join(', ')}`, 8, y);
+                doc.text(`+ ${itemMods.join(', ')}`, 8, y);
                 doc.setFont("courier", "normal");
                 y += 4;
             }
@@ -14401,7 +14441,10 @@ function initApp() {
 
     function initDeliveryAndKDSModule() {
         if (!socket && typeof io !== 'undefined') {
-            socket = io(API_BASE || window.location.origin, { auth: { token: localStorage.getItem('bk_jwt_token') } });
+            socket = io(API_BASE || window.location.origin, {
+                transports: ['websocket', 'polling'],
+                auth: { token: localStorage.getItem('bk_jwt_token') }
+            });
         }
         if (socket) {
             socket.on('delivery_order_update', () => {

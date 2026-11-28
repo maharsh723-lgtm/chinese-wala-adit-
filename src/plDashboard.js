@@ -193,26 +193,25 @@ function _initThisModule() {
         // 3. Branch cards (owner views)
         const b = data.branchDetails;
         if (b) {
-            // Vesu
-            document.getElementById("pl-card-vesu-today-sales").textContent = formatCurrency(b.VESU.todaySales);
-            document.getElementById("pl-card-vesu-today-profit").textContent = formatCurrency(b.VESU.todayProfit);
-            document.getElementById("pl-card-vesu-today-profit").style.color = b.VESU.todayProfit >= 0 ? "var(--success)" : "var(--danger)";
-            document.getElementById("pl-card-vesu-monthly-sales").textContent = formatCurrency(b.VESU.monthlySales);
-            document.getElementById("pl-card-vesu-monthly-profit").textContent = formatCurrency(b.VESU.monthlyProfit);
-            
-            // Adajan
-            document.getElementById("pl-card-adajan-today-sales").textContent = formatCurrency(b.ADAJAN.todaySales);
-            document.getElementById("pl-card-adajan-today-profit").textContent = formatCurrency(b.ADAJAN.todayProfit);
-            document.getElementById("pl-card-adajan-today-profit").style.color = b.ADAJAN.todayProfit >= 0 ? "var(--success)" : "var(--danger)";
-            document.getElementById("pl-card-adajan-monthly-sales").textContent = formatCurrency(b.ADAJAN.monthlySales);
-            document.getElementById("pl-card-adajan-monthly-profit").textContent = formatCurrency(b.ADAJAN.monthlyProfit);
+            const zeroBranch = { todaySales: 0, todayProfit: 0, monthlySales: 0, monthlyProfit: 0 };
+            const fillBranchCard = (prefix, stats) => {
+                const s = stats || zeroBranch;
+                const elTS = document.getElementById(`pl-card-${prefix}-today-sales`);
+                const elTP = document.getElementById(`pl-card-${prefix}-today-profit`);
+                const elMS = document.getElementById(`pl-card-${prefix}-monthly-sales`);
+                const elMP = document.getElementById(`pl-card-${prefix}-monthly-profit`);
+                if (elTS) elTS.textContent = formatCurrency(s.todaySales || 0);
+                if (elTP) {
+                    elTP.textContent = formatCurrency(s.todayProfit || 0);
+                    elTP.style.color = (s.todayProfit || 0) >= 0 ? "var(--success)" : "var(--danger)";
+                }
+                if (elMS) elMS.textContent = formatCurrency(s.monthlySales || 0);
+                if (elMP) elMP.textContent = formatCurrency(s.monthlyProfit || 0);
+            };
 
-            // CT Light
-            document.getElementById("pl-card-ctlight-today-sales").textContent = formatCurrency(b["CT LIGHT"].todaySales);
-            document.getElementById("pl-card-ctlight-today-profit").textContent = formatCurrency(b["CT LIGHT"].todayProfit);
-            document.getElementById("pl-card-ctlight-today-profit").style.color = b["CT LIGHT"].todayProfit >= 0 ? "var(--success)" : "var(--danger)";
-            document.getElementById("pl-card-ctlight-monthly-sales").textContent = formatCurrency(b["CT LIGHT"].monthlySales);
-            document.getElementById("pl-card-ctlight-monthly-profit").textContent = formatCurrency(b["CT LIGHT"].monthlyProfit);
+            fillBranchCard("vesu", b.VESU || b["ADIT CAMPUS"]);
+            fillBranchCard("adajan", b.ADAJAN);
+            fillBranchCard("ctlight", b["CT LIGHT"]);
         }
 
         // 4. Revenue channels list
