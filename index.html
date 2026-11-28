@@ -2655,6 +2655,13 @@
                                         <option value="0">Non-Veg</option>
                                     </select>
                                 </div>
+                                <div class="saas-form-group" style="margin-bottom: 0;">
+                                    <label class="saas-form-label" for="btnSettingsNewImagePick">Dish Photo (Optional)</label>
+                                    <input type="file" id="settingsMenuNewImageFile" accept=".jpg,.jpeg,.png,.webp" style="display: none;">
+                                    <button type="button" id="btnSettingsNewImagePick" class="saas-btn settings-new-photo-btn">
+                                        <i data-lucide="image"></i> <span id="settingsMenuNewImageLabel">Auto Match</span>
+                                    </button>
+                                </div>
                                 <div class="settings-add-item-action">
                                     <button type="button" id="btnSettingsAddMenuItem" class="saas-btn saas-btn-primary">
                                         <i data-lucide="plus"></i> Add Item
@@ -2667,17 +2674,19 @@
                             <div class="settings-card-header settings-menu-toolbar">
                                 <div>
                                     <h3>Menu Items &amp; Cost Editor <span id="settingsMenuCountBadge" class="settings-count-badge">0 items</span></h3>
-                                    <p>Edit any item's name, segment, or price (₹) and click Save to update Billing immediately.</p>
+                                    <p>Edit any item's photo, name, segment, or price (₹) and click Save to update Billing immediately.</p>
                                 </div>
                                 <div class="settings-menu-filters">
                                     <input type="text" id="settingsMenuSearchInput" class="saas-form-input" placeholder="Search food item..." autocomplete="off">
                                     <select id="settingsMenuCategoryFilter" class="saas-form-select"></select>
                                 </div>
                             </div>
+                            <input type="file" id="settingsMenuRowImageInput" accept=".jpg,.jpeg,.png,.webp" style="display: none;">
                             <div class="settings-menu-table-wrap">
                                 <table class="settings-menu-table">
                                     <thead>
                                         <tr>
+                                            <th style="width: 88px;">Photo</th>
                                             <th>Food Item Name</th>
                                             <th>Segment</th>
                                             <th>Type</th>

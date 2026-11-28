@@ -8400,4 +8400,82 @@ body:not(.dark-theme) #screen-guest-intelligence select[style*="color: #fff" i] 
     gap: 10px;
 }
 
+/* Menu Item Photo Thumbnails & Upload Picker */
+.settings-add-item-grid {
+    grid-template-columns: minmax(190px, 1.9fr) minmax(150px, 1.3fr) minmax(120px, 0.9fr) minmax(110px, 0.8fr) minmax(135px, 0.95fr) auto;
+}
+
+.settings-new-photo-btn {
+    width: 100%;
+    height: 42px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg-app);
+    color: var(--text-secondary);
+    font-weight: 700;
+    font-size: 0.84rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.settings-new-photo-btn:hover {
+    border-color: var(--orange-primary);
+    color: var(--orange-primary);
+}
+
+.settings-new-photo-btn svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+}
+
+.settings-item-thumb-cell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.settings-item-thumb-btn {
+    position: relative;
+    width: 52px;
+    height: 52px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg-app);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.settings-item-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.settings-item-thumb-overlay {
+    position: absolute;
+    inset: auto 0 0 0;
+    background: rgba(15, 23, 42, 0.72);
+    color: #ffffff;
+    font-size: 0.62rem;
+    font-weight: 700;
+    text-align: center;
+    padding: 2px 0;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+.settings-item-thumb-btn:hover .settings-item-thumb-overlay {
+    opacity: 1;
+}
+
 

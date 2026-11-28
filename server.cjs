@@ -9,7 +9,7 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, 'env', '.env') });
 const express = require('express');
 const compression = require('compression');
-const { db, dbReady, getEstimatedUnitCost, syncAndRepairInventoryUnitCosts } = require('./db.cjs');
+const { db, dbReady, getEstimatedUnitCost, syncAndRepairInventoryUnitCosts, resolveMenuItemImage } = require('./db.cjs');
 const jwt = require('jsonwebtoken');
 const { hashPassword, verifyPassword } = require('./src/cryptoHelper.cjs');
 const XLSX = require('xlsx');
@@ -4262,11 +4262,7 @@ app.post('/api/pos/products', authenticateToken, (req, res) => {
       return res.status(400).json({ error: 'Valid item name, segment/category, and non-negative price are required.' });
     }
 
-    let resolvedImage = image;
-    if (!resolvedImage) {
-      const matchCat = db.prepare('SELECT image FROM pos_products WHERE lower(category) = lower(?) AND image IS NOT NULL AND image != \'\' LIMIT 1').get(cleanCategory);
-      resolvedImage = (matchCat && matchCat.image) || '';
-    }
+    const resolvedImage = resolveMenuItemImage(cleanName, cleanCategory, image);
 
     const estimatedCost = (cost !== null && cost !== undefined && cost !== '' && !isNaN(parseFloat(cost)))
       ? Math.max(0, parseFloat(cost))
@@ -4328,7 +4324,7 @@ app.put('/api/pos/products/:id', authenticateToken, (req, res) => {
       return res.status(404).json({ error: 'Menu item not found' });
     }
 
-    const { name, category, price, isVeg, cost } = req.body || {};
+    const { name, category, price, isVeg, cost, image } = req.body || {};
     const nextName = (typeof name === 'string' && name.trim()) ? name.trim() : existing.name;
     const nextCategory = (typeof category === 'string' && category.trim()) ? category.trim() : existing.category;
     const nextPrice = price !== undefined ? parseFloat(price) : existing.price;
@@ -4340,6 +4336,9 @@ app.put('/api/pos/products/:id', authenticateToken, (req, res) => {
     const nextVeg = (isVeg === 0 || isVeg === '0' || isVeg === false)
       ? 0
       : ((isVeg === 1 || isVeg === '1' || isVeg === true) ? 1 : (existing.isVeg ?? 1));
+    const nextImage = image !== undefined
+      ? resolveMenuItemImage(nextName, nextCategory, image)
+      : (existing.image || resolveMenuItemImage(nextName, nextCategory, ''));
 
     let parsedIngredients = [];
     try {
@@ -4353,9 +4352,9 @@ app.put('/api/pos/products/:id', authenticateToken, (req, res) => {
 
     db.prepare(`
       UPDATE pos_products
-      SET name = ?, category = ?, price = ?, isVeg = ?, ingredients = ?
+      SET name = ?, category = ?, price = ?, isVeg = ?, ingredients = ?, image = ?
       WHERE id = ?
-    `).run(nextName, nextCategory, nextPrice, nextVeg, JSON.stringify(parsedIngredients), id);
+    `).run(nextName, nextCategory, nextPrice, nextVeg, JSON.stringify(parsedIngredients), nextImage, id);
 
     db.prepare(`
       INSERT INTO pos_audit_logs (id, timestamp, action, userId, userName, details, store)
@@ -4380,6 +4379,7 @@ app.put('/api/pos/products/:id', authenticateToken, (req, res) => {
         category: nextCategory,
         price: nextPrice,
         isVeg: nextVeg,
+        image: nextImage,
         ingredients: parsedIngredients
       }
     });
@@ -4760,6 +4760,33 @@ function finalizeParsedImportCandidates(rawItems, existingProducts = []) {
   return deduped;
 }
 
+// POST /api/pos/products/upload-image (Custom menu item photo upload)
+app.post('/api/pos/products/upload-image', authenticateToken, upload.single('image'), (req, res) => {
+  try {
+    const file = req.file;
+    if (!file || !file.buffer) {
+      return res.status(400).json({ error: 'Please select an image file (.jpg, .png, .webp).' });
+    }
+    const extRaw = path.extname(String(file.originalname || '')).toLowerCase();
+    const allowedExt = ['.jpg', '.jpeg', '.png', '.webp'].includes(extRaw) ? extRaw : '.jpg';
+    const fileName = `custom-${Date.now()}-${Math.floor(Math.random() * 10000)}${allowedExt}`;
+
+    const publicImagesDir = path.join(__dirname, 'public', 'images');
+    fs.mkdirSync(publicImagesDir, { recursive: true });
+    fs.writeFileSync(path.join(publicImagesDir, fileName), file.buffer);
+
+    const distImagesDir = path.join(__dirname, 'dist', 'images');
+    if (fs.existsSync(distImagesDir)) {
+      fs.writeFileSync(path.join(distImagesDir, fileName), file.buffer);
+    }
+
+    res.json({ success: true, imageUrl: `/images/${fileName}` });
+  } catch (err) {
+    console.error('Failed to upload menu item image:', err);
+    res.status(500).json({ error: err.message || 'Image upload failed.' });
+  }
+});
+
 // POST /api/pos/products/parse-import (Excel / CSV / PDF preview before confirmation)
 app.post('/api/pos/products/parse-import', authenticateToken, upload.single('file'), async (req, res) => {
   let parser = null;
@@ -4897,7 +4924,7 @@ app.post('/api/pos/products/bulk-import', authenticateToken, (req, res) => {
           return;
         }
 
-        const resolvedImage = catImageMap.get(cleanCat.toLowerCase()) || '';
+        const resolvedImage = resolveMenuItemImage(cleanName, cleanCat, item.image);
         const newId = `cw-import-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`;
         insertStmt.run(newId, cleanName, cleanCat, numericPrice, resolvedImage, vegFlag, 100, ingredientsJson);
         addedCount++;

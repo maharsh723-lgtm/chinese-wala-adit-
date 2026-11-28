@@ -750,6 +750,69 @@ function initApp() {
     let settingsMenuListenersBound = false;
     let settingsImportDraftItems = [];
     let settingsImportFileMeta = { fileName: '', fileType: '' };
+    let settingsNewMenuImageFile = null;
+    let settingsPendingRowImageProductId = null;
+
+    function getClientMenuItemImage(name, category = '') {
+        const n = String(name || '').toLowerCase();
+        const c = String(category || '').toLowerCase();
+        if (n.includes('pepsi')) return '/images/pepsi_cola.jpg';
+        if (n.includes('mountain dew')) return '/images/mountain_dew.jpg';
+        if (n.includes('7 up') || n.includes('7up')) return '/images/seven_up.jpg';
+        if (n.includes('cold coffee')) return '/images/cold_coffee.jpg';
+        if (n.includes('bournvita')) return '/images/bournvita_chocolate_milk.jpg';
+        if (n.includes('coffee')) return '/images/hot_coffee.jpg';
+        if (n.includes('chai') || n.includes('tea')) return '/images/masala_chai.jpg';
+        if (n.includes('paratha')) return '/images/aloo_paratha.jpg';
+        if (n.includes('thepla')) return '/images/gujarati_thepla.jpg';
+        if (n.includes('roti') || n.includes('chapati')) return '/images/phulka_roti.jpg';
+        if (n.includes('subji') || n.includes('sabji')) return '/images/gujarati_subji.jpg';
+        if (n.includes('pauva') || n.includes('poha')) return '/images/bataka_pauva.jpg';
+        if (n.includes('khamani')) return '/images/sev_khamani.jpg';
+        if (n.includes('samosa')) return '/images/samosa.jpg';
+        if (n.includes('bread butter')) return '/images/bread_butter_jam.jpg';
+        if (n.includes('puff')) return (n.includes('cheese') || n.includes('sev')) ? '/images/sev_cheese_puff.jpg' : '/images/veg_puff.jpg';
+        if (n.includes('momo')) return (n.includes('fry') || n.includes('fried') || n.includes('cheese')) ? '/images/fried_momos.jpg' : '/images/steamed_veg_momos.jpg';
+        if (n.includes('fries')) return n.includes('cheese') ? '/images/cheese_fries.jpg' : (n.includes('salty') ? '/images/salted_fries.jpg' : '/images/peri_peri_fries.jpg');
+        if (n.includes('garlic bread')) return n.includes('plain') ? '/images/plain_garlic_bread.jpg' : (n.includes('supreme') ? '/images/supreme_garlic_bread.jpg' : '/images/cheese_chilli_garlic_bread.jpg');
+        if (n.includes('sandwich')) return n.includes('paneer') ? '/images/tandoori_paneer_sandwich.jpg' : '/images/bombay_grilled_sandwich.jpg';
+        if (n.includes('pizza')) return n.includes('paneer') || n.includes('tandoori') ? '/images/paneer_makhani_pizza.jpg' : (n.includes('corn') ? '/images/corn_pizza.jpg' : '/images/cheesy_veg_pizza.jpg');
+        if (n.includes('burger')) return n.includes('mexican') ? '/images/mexican_burger.jpg' : '/images/aloo_tikki_burger.jpg';
+        if (n.includes('noodles')) return n.includes('manchurian') ? '/images/manchurian_noodles.jpg' : (n.includes('paneer') ? '/images/paneer_noodles.jpg' : (n.includes('schezwan') ? '/images/schezwan_noodles.jpg' : '/images/hakka_noodles.jpg'));
+        if (n.includes('rice')) return n.includes('manchurian') ? '/images/manchurian_rice.jpg' : (n.includes('paneer') ? '/images/paneer_fried_rice.jpg' : (n.includes('schezwan') ? '/images/schezwan_fried_rice.jpg' : '/images/veg_fried_rice.jpg'));
+        if (n.includes('paneer chilli')) return '/images/paneer_chilli.jpg';
+        if (n.includes('honey chilli')) return '/images/honey_chilli_potato.jpg';
+        if (n.includes('chinese bhel')) return '/images/chinese_bhel.jpg';
+        if (n.includes('bhel')) return '/images/bombay_bhel.jpg';
+        if (n.includes('manchurian')) return '/images/dry_manchurian.jpg';
+        if (c.includes('noodle')) return '/images/hakka_noodles.jpg';
+        if (c.includes('rice')) return '/images/veg_fried_rice.jpg';
+        if (c.includes('starter')) return '/images/dry_manchurian.jpg';
+        if (c.includes('fries')) return '/images/peri_peri_fries.jpg';
+        if (c.includes('momo')) return '/images/steamed_veg_momos.jpg';
+        if (c.includes('drink')) return '/images/pepsi_cola.jpg';
+        if (c.includes('chai') || c.includes('coffee')) return '/images/masala_chai.jpg';
+        if (c.includes('breakfast')) return '/images/bataka_pauva.jpg';
+        if (c.includes('pizza')) return '/images/cheesy_veg_pizza.jpg';
+        if (c.includes('burger')) return '/images/aloo_tikki_burger.jpg';
+        if (c.includes('sandwich')) return '/images/bombay_grilled_sandwich.jpg';
+        if (c.includes('garlic bread')) return '/images/supreme_garlic_bread.jpg';
+        if (c.includes('thali')) return '/images/gujarati_thali.jpg';
+        return '/images/paneer_chilli.jpg';
+    }
+    window.getClientMenuItemImage = getClientMenuItemImage;
+
+    async function uploadMenuItemImageFile(file) {
+        const fd = new FormData();
+        fd.append('image', file);
+        const res = await fetch(`${API_BASE}/api/pos/products/upload-image`, {
+            method: 'POST',
+            body: fd
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `Image upload failed (${res.status})`);
+        return data.imageUrl;
+    }
 
     function getAllMenuSegments() {
         const ordered = [];
@@ -858,16 +921,25 @@ function initApp() {
         }
 
         try {
+            let uploadedImageUrl = null;
+            if (settingsNewMenuImageFile) {
+                uploadedImageUrl = await uploadMenuItemImageFile(settingsNewMenuImageFile);
+            }
             const res = await fetch(`${API_BASE}/api/pos/products`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name, category, price: cleanPrice, cost: cleanPrice, isVeg })
+                body: JSON.stringify({ name, category, price: cleanPrice, cost: cleanPrice, isVeg, image: uploadedImageUrl })
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || `Failed (${res.status})`);
 
             if (nameEl) nameEl.value = '';
             if (priceEl) priceEl.value = '';
+            settingsNewMenuImageFile = null;
+            const newImgInput = document.getElementById('settingsMenuNewImageFile');
+            if (newImgInput) newImgInput.value = '';
+            const newImgLabel = document.getElementById('settingsMenuNewImageLabel');
+            if (newImgLabel) newImgLabel.textContent = 'Auto Match';
             if (customCatEl) {
                 customCatEl.value = '';
                 customCatEl.style.display = 'none';
@@ -934,18 +1006,24 @@ function initApp() {
             saveBtn.textContent = 'Saving...';
         }
 
+        const payload = { name, category, price: cleanPrice, cost: cleanPrice, isVeg };
+        if (row.dataset.customImage) {
+            payload.image = row.dataset.customImage;
+        }
+
         try {
             const res = await fetch(`${API_BASE}/api/pos/products/${encodeURIComponent(productId)}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name, category, price: cleanPrice, cost: cleanPrice, isVeg })
+                body: JSON.stringify(payload)
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || `Failed (${res.status})`);
 
             delete row.dataset.dirty;
+            delete row.dataset.customImage;
             applyMenuProductMutationLocally(data.product, 'upsert');
-            showToast(`Updated "${name}" to ₹${cleanPrice}!`);
+            showToast(`Updated "${name}" (₹${cleanPrice})!`);
             syncStateFromServer(true);
         } catch (err) {
             if (saveBtn) {
@@ -1042,6 +1120,59 @@ function initApp() {
                 if (deleteBtn) {
                     const row = deleteBtn.closest('tr[data-product-id]');
                     if (row) deleteSettingsMenuItem(row.getAttribute('data-product-id'));
+                    return;
+                }
+                const photoBtn = e.target.closest('.settings-item-thumb-btn');
+                if (photoBtn) {
+                    if (currentRole !== 'owner') {
+                        showToast('Only the Owner can change item photos.');
+                        return;
+                    }
+                    const row = photoBtn.closest('tr[data-product-id]');
+                    const rowPhotoInput = document.getElementById('settingsMenuRowImageInput');
+                    if (row && rowPhotoInput) {
+                        settingsPendingRowImageProductId = row.getAttribute('data-product-id');
+                        rowPhotoInput.value = '';
+                        rowPhotoInput.click();
+                    }
+                }
+            });
+        }
+
+        const newPhotoBtn = document.getElementById('btnSettingsNewImagePick');
+        const newPhotoInput = document.getElementById('settingsMenuNewImageFile');
+        const newPhotoLabel = document.getElementById('settingsMenuNewImageLabel');
+        if (newPhotoBtn && newPhotoInput) {
+            newPhotoBtn.addEventListener('click', () => {
+                newPhotoInput.value = '';
+                newPhotoInput.click();
+            });
+            newPhotoInput.addEventListener('change', (e) => {
+                const file = e.target && e.target.files ? e.target.files[0] : null;
+                settingsNewMenuImageFile = file || null;
+                if (newPhotoLabel) newPhotoLabel.textContent = file ? file.name : 'Auto Match';
+            });
+        }
+
+        const rowPhotoInput = document.getElementById('settingsMenuRowImageInput');
+        if (rowPhotoInput) {
+            rowPhotoInput.addEventListener('change', async (e) => {
+                const file = e.target && e.target.files ? e.target.files[0] : null;
+                const pid = settingsPendingRowImageProductId;
+                settingsPendingRowImageProductId = null;
+                if (!file || !pid) return;
+                const row = Array.from(document.querySelectorAll('#settingsMenuTableBody tr[data-product-id]'))
+                    .find(tr => tr.getAttribute('data-product-id') === String(pid));
+                if (!row) return;
+                try {
+                    showToast('Uploading dish photo...');
+                    const imageUrl = await uploadMenuItemImageFile(file);
+                    row.dataset.customImage = imageUrl;
+                    const thumbEl = row.querySelector('.settings-item-thumb');
+                    if (thumbEl) thumbEl.src = imageUrl;
+                    await saveSettingsMenuItem(pid);
+                } catch (err) {
+                    showToast(`Failed to upload photo: ${err.message}`);
                 }
             });
         }
@@ -1441,7 +1572,7 @@ function initApp() {
         }
 
         if (filtered.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="5" class="settings-empty-row">No matching food items found. Use "Add New Food Item" above to create one.</td></tr>`;
+            tbody.innerHTML = `<tr><td colspan="6" class="settings-empty-row">No matching food items found. Use "Add New Food Item" above to create one.</td></tr>`;
             return;
         }
 
@@ -1455,9 +1586,19 @@ function initApp() {
             ).join('');
             const vegVal = (item.isVeg === 0 || item.isVeg === false) ? '0' : '1';
             const cleanPrice = Number(item.price || 0);
+            const fallbackImg = getClientMenuItemImage(item.name, itemCat);
+            const thumbSrc = escapeHTML(String(item.image || fallbackImg));
 
             return `
                 <tr data-product-id="${idAttr}">
+                    <td>
+                        <div class="settings-item-thumb-cell">
+                            <button type="button" class="settings-item-thumb-btn" title="Click to upload/change dish photo">
+                                <img src="${thumbSrc}" alt="${escapeHTML(item.name || '')}" class="settings-item-thumb" data-name="${escapeHTML(item.name || '')}" data-cat="${escapeHTML(itemCat)}" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src=window.getClientMenuItemImage(this.dataset.name||'',this.dataset.cat||'');}">
+                                <span class="settings-item-thumb-overlay">Change</span>
+                            </button>
+                        </div>
+                    </td>
                     <td>
                         <input type="text" class="saas-form-input settings-menu-name-input" value="${escapeHTML(item.name || '')}" aria-label="Food item name">
                     </td>
@@ -11295,10 +11436,11 @@ function initApp() {
                 `;
             }
             
+            const resolvedTileImg = escapeHTML(String(p.image || getClientMenuItemImage(p.name, p.category)));
             cardsHtml += `
                 <div class="pos-product-tile ${isOutOfStock ? 'disabled' : ''}" data-id="${p.id}">
                     <div class="tile-image-container">
-                        <img src="${p.image}" class="tile-image" alt="${p.name}">
+                        <img src="${resolvedTileImg}" class="tile-image" alt="${escapeHTML(p.name || '')}" data-name="${escapeHTML(p.name || '')}" data-cat="${escapeHTML(p.category || '')}" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src=window.getClientMenuItemImage(this.dataset.name||'',this.dataset.cat||'');}">
                         <div class="tile-gradient-overlay"></div>
                         
                         <div class="tile-top-badges">

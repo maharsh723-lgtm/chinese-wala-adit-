@@ -2702,4 +2702,152 @@ function syncAndRepairInventoryUnitCosts() {
 // Run inventory unit cost repair on database init
 syncAndRepairInventoryUnitCosts();
 
-module.exports = { db, dbReady, getEstimatedUnitCost, syncAndRepairInventoryUnitCosts };
+const LEGACY_GENERIC_MENU_IMAGES = new Set([
+  '',
+  'https://badikatori.in/samosa.jpg',
+  'https://badikatori.in/paratha-aloo.jpg',
+  'https://images.unsplash.com/photo-1622483767028-3f66f32aef97?q=80&w=300&auto=format&fit=crop',
+  '/images/indian_breakfast_items.jpg',
+  '/images/bombay_grilled_sandwich.jpg',
+  '/images/gujarati_thali.jpg',
+  '/images/aloo_tikki_burger.jpg',
+  '/images/cold_coffee_chai.jpg',
+  '/images/dry_manchurian.jpg',
+  '/images/peri_peri_fries.jpg',
+  '/images/supreme_garlic_bread.jpg',
+  '/images/steamed_veg_momos.jpg',
+  '/images/hakka_noodles.jpg',
+  '/images/cheesy_veg_pizza.jpg',
+  '/images/veg_fried_rice.jpg'
+]);
+
+function resolveMenuItemImage(name, category = '', providedImage = '') {
+  const custom = typeof providedImage === 'string' ? providedImage.trim() : '';
+  if (custom && !LEGACY_GENERIC_MENU_IMAGES.has(custom) && !custom.startsWith('https://images.unsplash.com/')) {
+    return custom;
+  }
+
+  const n = String(name || '').toLowerCase();
+  const c = String(category || '').toLowerCase();
+
+  // Cold Drinks
+  if (n.includes('pepsi')) return '/images/pepsi_cola.jpg';
+  if (n.includes('mountain dew')) return '/images/mountain_dew.jpg';
+  if (n.includes('7 up') || n.includes('7up')) return '/images/seven_up.jpg';
+
+  // Chai, Coffee, Bournvita, Paratha, Thepla
+  if (n.includes('cold coffee')) return '/images/cold_coffee.jpg';
+  if (n.includes('bournvita') && n.includes('cold')) return '/images/cold_coffee_chai.jpg';
+  if (n.includes('bournvita')) return '/images/bournvita_chocolate_milk.jpg';
+  if (n.includes('coffee')) return '/images/hot_coffee.jpg';
+  if (n.includes('chai') || n.includes('tea')) return '/images/masala_chai.jpg';
+  if (n.includes('paratha')) return '/images/aloo_paratha.jpg';
+  if (n.includes('thepla')) return '/images/gujarati_thepla.jpg';
+
+  // Gujarati Thali items
+  if (n.includes('roti') || n.includes('chapati') || n.includes('phulka')) return '/images/phulka_roti.jpg';
+  if (n.includes('subji') || n.includes('sabji') || n.includes('shaak')) return '/images/gujarati_subji.jpg';
+  if (n.includes('thali') || c.includes('thali')) return '/images/gujarati_thali.jpg';
+
+  // Breakfast & Bakery Snacks
+  if (n.includes('pauva') || n.includes('poha')) return '/images/bataka_pauva.jpg';
+  if (n.includes('khamani') || n.includes('khaman')) return '/images/sev_khamani.jpg';
+  if (n.includes('samosa')) return '/images/samosa.jpg';
+  if (n.includes('bread butter') && n.includes('cheese')) return '/images/bread_butter_cheese.jpg';
+  if (n.includes('bread butter')) return '/images/bread_butter_jam.jpg';
+  if (n.includes('puff') && (n.includes('cheese') || n.includes('sev'))) return '/images/sev_cheese_puff.jpg';
+  if (n.includes('puff') && (n.includes('punjabi') || n.includes('chinese'))) return '/images/indian_breakfast_items.jpg';
+  if (n.includes('puff')) return '/images/veg_puff.jpg';
+
+  // Momos
+  if (n.includes('momo') && (n.includes('fry') || n.includes('fried') || n.includes('cheese'))) return '/images/fried_momos.jpg';
+  if (n.includes('momo')) return '/images/steamed_veg_momos.jpg';
+
+  // French Fries
+  if (n.includes('fries') && n.includes('cheese')) return '/images/cheese_fries.jpg';
+  if (n.includes('fries') && (n.includes('salty') || n.includes('salted') || n.includes('classic') || n.includes('plain'))) return '/images/salted_fries.jpg';
+  if (n.includes('fries')) return '/images/peri_peri_fries.jpg';
+
+  // Garlic Bread
+  if (n.includes('garlic bread') && n.includes('plain')) return '/images/plain_garlic_bread.jpg';
+  if (n.includes('garlic bread') && n.includes('supreme')) return '/images/supreme_garlic_bread.jpg';
+  if (n.includes('garlic bread')) return '/images/cheese_chilli_garlic_bread.jpg';
+
+  // Sandwiches
+  if (n.includes('sandwich') && n.includes('paneer')) return '/images/tandoori_paneer_sandwich.jpg';
+  if (n.includes('sandwich') && (n.includes('corn') || n.includes('cheese chilli') || n.includes('crunchy'))) return '/images/cheese_corn_sandwich.jpg';
+  if (n.includes('sandwich') && (n.includes('veg. sandwich') || n.includes('veg sandwich') || n.includes('veg. cheese') || n.includes('club'))) return '/images/veg_club_sandwich.jpg';
+  if (n.includes('sandwich')) return '/images/bombay_grilled_sandwich.jpg';
+
+  // Pizzas
+  if (n.includes('pizza') && n.includes('corn')) return '/images/corn_pizza.jpg';
+  if (n.includes('pizza') && (n.includes('paneer') || n.includes('tandoori'))) return '/images/paneer_makhani_pizza.jpg';
+  if (n.includes('pizza') && (n.includes('double cheese') || n.includes('butter garlic'))) return '/images/double_cheese_pizza.jpg';
+  if (n.includes('pizza') && (n.includes('mexican') || n.includes('spicy') || n.includes('pari') || n.includes('country') || n.includes('eggzotic') || n.includes('eggsotic'))) return '/images/mexican_spicy_pizza.jpg';
+  if (n.includes('pizza')) return '/images/cheesy_veg_pizza.jpg';
+
+  // Burgers
+  if (n.includes('burger') && n.includes('mexican')) return '/images/mexican_burger.jpg';
+  if (n.includes('burger')) return '/images/aloo_tikki_burger.jpg';
+
+  // Noodles
+  if (n.includes('noodles') && n.includes('manchurian')) return '/images/manchurian_noodles.jpg';
+  if (n.includes('noodles') && n.includes('paneer')) return '/images/paneer_noodles.jpg';
+  if (n.includes('noodles') && n.includes('singap')) return '/images/singapori_noodles.jpg';
+  if (n.includes('noodles') && (n.includes('schezwan') || n.includes('hyderabadi') || n.includes('hong kong'))) return '/images/schezwan_noodles.jpg';
+  if (n.includes('noodles') || n.includes('chowmein')) return '/images/hakka_noodles.jpg';
+
+  // Rice
+  if (n.includes('rice') && n.includes('manchurian')) return '/images/manchurian_rice.jpg';
+  if (n.includes('rice') && (n.includes('paneer') || n.includes('hyderabadi'))) return '/images/paneer_fried_rice.jpg';
+  if (n.includes('rice') && (n.includes('schezwan') || n.includes('singap'))) return '/images/schezwan_fried_rice.jpg';
+  if (n.includes('rice')) return '/images/veg_fried_rice.jpg';
+
+  // Chinese Starters
+  if (n.includes('paneer chilli') || n.includes('chilli paneer')) return '/images/paneer_chilli.jpg';
+  if (n.includes('honey chilli')) return '/images/honey_chilli_potato.jpg';
+  if (n.includes('chinese bhel')) return '/images/chinese_bhel.jpg';
+  if (n.includes('bhel')) return '/images/bombay_bhel.jpg';
+  if (n.includes('manchurian')) return '/images/dry_manchurian.jpg';
+
+  // Segment fallbacks
+  if (c.includes('noodle')) return '/images/hakka_noodles.jpg';
+  if (c.includes('rice')) return '/images/veg_fried_rice.jpg';
+  if (c.includes('starter')) return '/images/dry_manchurian.jpg';
+  if (c.includes('fries')) return '/images/peri_peri_fries.jpg';
+  if (c.includes('momo')) return '/images/steamed_veg_momos.jpg';
+  if (c.includes('drink') || c.includes('beverage')) return '/images/pepsi_cola.jpg';
+  if (c.includes('chai') || c.includes('coffee')) return '/images/masala_chai.jpg';
+  if (c.includes('breakfast') || c.includes('snack')) return '/images/bataka_pauva.jpg';
+  if (c.includes('pizza')) return '/images/cheesy_veg_pizza.jpg';
+  if (c.includes('burger')) return '/images/aloo_tikki_burger.jpg';
+  if (c.includes('sandwich')) return '/images/bombay_grilled_sandwich.jpg';
+  if (c.includes('garlic bread')) return '/images/supreme_garlic_bread.jpg';
+  if (c.includes('thali')) return '/images/gujarati_thali.jpg';
+
+  return '/images/paneer_chilli.jpg';
+}
+
+function repairPosProductImages() {
+  try {
+    const rows = db.prepare('SELECT id, name, category, image FROM pos_products').all();
+    const updateImg = db.prepare('UPDATE pos_products SET image = ? WHERE id = ?');
+    let updated = 0;
+    for (const row of rows) {
+      const resolved = resolveMenuItemImage(row.name, row.category, row.image);
+      if (resolved && resolved !== row.image) {
+        updateImg.run(resolved, row.id);
+        updated++;
+      }
+    }
+    if (updated > 0) {
+      console.log(`Updated ${updated} POS products with dish-specific images.`);
+    }
+  } catch (err) {
+    console.error('Error repairing POS product images:', err);
+  }
+}
+
+repairPosProductImages();
+
+module.exports = { db, dbReady, getEstimatedUnitCost, syncAndRepairInventoryUnitCosts, resolveMenuItemImage };
