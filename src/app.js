@@ -7665,8 +7665,7 @@ function initApp() {
         return { slug: String(screenId || 'dashboard'), title: cleanTitle };
     }
 
-    function resolveScreenIdFromLocation() {
-        if (typeof window === "undefined") return "dashboard";
+    const INITIAL_ROUTE_SCREEN = (typeof window !== "undefined") ? (() => {
         const rawPath = (window.location.pathname || "/").replace(/^\/+|\/+$/g, "").toLowerCase();
         const rawHash = (window.location.hash || "").replace(/^#\/?/, "").toLowerCase();
         const candidate = rawPath || rawHash;
@@ -7680,22 +7679,24 @@ function initApp() {
                 return sid;
             }
         }
-        if (document.getElementById(`screen-${candidate}`)) return candidate;
+        if (typeof document !== "undefined" && document.getElementById(`screen-${candidate}`)) return candidate;
         return "dashboard";
+    })() : "dashboard";
+
+    function resolveScreenIdFromLocation() {
+        return INITIAL_ROUTE_SCREEN;
     }
 
-    function syncPageTitleAndUrl(screenId, historyMode = "push") {
+    function syncPageTitleAndUrl(screenId, historyMode = "replace") {
         const meta = getScreenRouteMeta(screenId);
         if (typeof document !== "undefined") {
             document.title = meta && meta.title ? `${BASE_PAGE_TITLE} - ${meta.title}` : BASE_PAGE_TITLE;
         }
         if (typeof window !== "undefined" && window.history && historyMode !== "none" && !window.location.protocol.startsWith("file")) {
-            const targetPath = `/${meta.slug}`;
-            const currentFull = `${window.location.pathname}${window.location.search}`;
-            if (currentFull !== targetPath) {
-                const fn = historyMode === "replace" ? "replaceState" : "pushState";
+            const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+            if (currentFull !== "/") {
                 try {
-                    window.history[fn]({ screenId }, "", targetPath);
+                    window.history.replaceState({ screenId }, "", "/");
                 } catch (e) {}
             }
         }
@@ -7729,7 +7730,7 @@ function initApp() {
             }
         });
 
-        syncPageTitleAndUrl(screenId, navOptions.historyMode || "push");
+        syncPageTitleAndUrl(screenId, navOptions.historyMode || "replace");
         
         renderAllLists();
         if (screenId === 'live-sales-stream' || screenId === 'tables') {
@@ -7737,13 +7738,6 @@ function initApp() {
         }
     }
     window.navigateToScreen = navigateToScreen;
-
-    if (typeof window !== "undefined") {
-        window.addEventListener("popstate", () => {
-            const targetScreen = resolveScreenIdFromLocation();
-            navigateToScreen(targetScreen, { historyMode: "none" });
-        });
-    }
 
     document.querySelectorAll(".nav-item").forEach(item => {
         item.addEventListener("click", () => {
