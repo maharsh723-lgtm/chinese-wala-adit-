@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Chinese Wala - ADIT Campus QSR & POS Platform</title>
+    <base href="/">
     <meta name="description" content="Chinese Wala ADIT Campus - Enterprise restaurant chain, QSR and franchise operations management.">
     <!-- Chart.js for premium enterprise dashboard graphics -->
     <script defer src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -32,7 +33,7 @@
         <aside class="sidebar">
             <div class="sidebar-header" style="display: flex; justify-content: space-between; align-items: center; padding: 20px 16px 12px; position: relative;">
                 <div class="sidebar-brand-logo-container" style="width: 100%; max-width: 180px; display: flex; justify-content: center; align-items: center; filter: drop-shadow(0 4px 10px rgba(0,0,0,0.3)); transition: all 0.3s ease;">
-                    <img src="chinese_wala_logo.svg" alt="Chinese Wala ADIT Campus Logo" style="width: 100%; height: auto; display: block; border-radius: 12px;"/>
+                    <img src="/chinese_wala_logo.svg" alt="Chinese Wala ADIT Campus Logo" style="width: 100%; height: auto; display: block; border-radius: 12px;"/>
                 </div>
                 <button type="button" class="sidebar-collapse-toggle-btn" id="sidebarCollapseToggle" title="Collapse Sidebar (F10)">
                     <i data-lucide="chevron-left" style="width: 16px; height: 16px;"></i>
@@ -241,7 +242,7 @@
                         <i data-lucide="menu" style="width: 20px; height: 20px;"></i>
                     </button>
                     <div class="header-logo-container" style="width: 110px; height: auto; display: flex; align-items: center; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.15));">
-                        <img src="chinese_wala_logo.svg" alt="Chinese Wala ADIT Campus Logo" style="width: 100%; height: auto; display: block; border-radius: 12px;"/>
+                        <img src="/chinese_wala_logo.svg" alt="Chinese Wala ADIT Campus Logo" style="width: 100%; height: auto; display: block; border-radius: 12px;"/>
                     </div>
                 </div>
                 <div class="header-actions">
@@ -5293,7 +5294,7 @@
                                 <i data-lucide="menu" style="width: 20px; height: 20px;"></i>
                             </button>
                             <div class="pos-brand-logo-container" style="width: 140px; height: auto; display: flex; align-items: center; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.15)); margin-right: 8px;">
-                                <img src="chinese_wala_logo.svg" alt="Chinese Wala ADIT Campus Logo" style="width: 100%; height: auto; display: block; border-radius: 12px;"/>
+                                <img src="/chinese_wala_logo.svg" alt="Chinese Wala ADIT Campus Logo" style="width: 100%; height: auto; display: block; border-radius: 12px;"/>
                             </div>
                         </div>
 
@@ -6803,7 +6804,7 @@
             </div>
             <p style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 20px;">Use any UPI app to scan and pay.</p>
             <div style="font-size: 1.6rem; font-weight: 800; color: var(--pos-accent-orange); margin-bottom: 20px;" id="posQRAmountDue">₹0.00</div>
-            <img src="upi_qr.jpg?v=2" alt="UPI QR Code" style="width: 220px; height: 220px; border-radius: 8px; margin-bottom: 20px; border: 1px solid var(--border); box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
+            <img src="/upi_qr.jpg?v=2" alt="UPI QR Code" style="width: 220px; height: 220px; border-radius: 8px; margin-bottom: 20px; border: 1px solid var(--border); box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
             <button type="button" class="saas-btn saas-btn-primary" id="btnConfirmPOSUpiPayment" style="width: 100%; padding: 12px; font-weight: 800; margin-bottom: 8px;">Confirm Payment Received</button>
             <button type="button" class="saas-btn saas-btn-secondary" onclick="document.getElementById('modalPOSQRPayment').style.display='none'" style="width: 100%; padding: 10px;">Cancel</button>
         </div>

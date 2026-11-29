@@ -966,7 +966,7 @@ function _initThisModule() {
 
     // Listen to real-time events via Socket.IO
     if (typeof io !== "undefined") {
-        const socket = io(API_BASE || window.location.origin);
+        const socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, { transports: ['websocket', 'polling'] }));
         socket.on("order_placed", () => {
             console.log("Real-time checkout event, refreshing Guest Intelligence state...");
             if (localStorage.getItem("bk_jwt_token")) {

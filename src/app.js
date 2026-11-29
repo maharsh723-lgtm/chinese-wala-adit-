@@ -496,9 +496,15 @@ function initApp() {
 
     // === 2. STATE SYNCHRONIZATION FROM SERVER ===
     let _syncStatePromise = null;
+    let _syncMutationSeq = 0;
+    let _pendingForceSync = false;
     async function syncStateFromServer(isInitial = false) {
-        if (_syncStatePromise) return _syncStatePromise;
+        if (_syncStatePromise) {
+            if (isInitial) _pendingForceSync = true;
+            return _syncStatePromise;
+        }
         _syncStatePromise = (async () => {
+        const startMutationSeq = _syncMutationSeq;
         try {
             const response = await fetch(`${API_BASE}/api/state?_t=${Date.now()}`);
             if (response.status === 401) {
@@ -511,6 +517,11 @@ function initApp() {
             }
             if (!response.ok) throw new Error("HTTP error " + response.status);
             const data = await response.json();
+
+            if (_syncMutationSeq !== startMutationSeq) {
+                _pendingForceSync = true;
+                return;
+            }
             
             if (!isInitial && data.version && window._lastStateVersion && data.version === window._lastStateVersion) {
                 return;
@@ -586,6 +597,10 @@ function initApp() {
             }
         } finally {
             _syncStatePromise = null;
+            if (_pendingForceSync) {
+                _pendingForceSync = false;
+                setTimeout(() => { syncStateFromServer(true); }, 0);
+            }
         }
         })();
         return _syncStatePromise;
@@ -701,7 +716,7 @@ function initApp() {
     const headerUserAvatar = document.getElementById("headerUserAvatar");
     const dashboardWelcomeTitle = document.getElementById("dashboardWelcomeTitle");
 
-    function setRole(roleKey) {
+    function setRole(roleKey, initialTargetScreen = null, navOptions = {}) {
         const validRoles = ["owner", "bm-adit"];
         if (!validRoles.includes(roleKey)) {
             roleKey = "owner";
@@ -735,7 +750,11 @@ function initApp() {
         localStorage.setItem("bk_current_role_key", roleKey);
 
         renderAllLists();
-        navigateToScreen("dashboard");
+        let nextScreen = initialTargetScreen || "dashboard";
+        if (nextScreen === "settings-panel" && currentRole !== "owner") {
+            nextScreen = "dashboard";
+        }
+        navigateToScreen(nextScreen, navOptions);
     }
 
     // =====================================================
@@ -863,6 +882,7 @@ function initApp() {
     }
 
     function applyMenuProductMutationLocally(product, mode = 'upsert') {
+        if (typeof _syncMutationSeq === 'number') _syncMutationSeq++;
         if (!Array.isArray(posProducts)) posProducts = [];
         if (mode === 'delete') {
             const removeId = String(product && product.id);
@@ -1503,6 +1523,7 @@ function initApp() {
             if (!res.ok) throw new Error(data.error || `Confirm import failed (${res.status})`);
 
             if (!Array.isArray(posProducts)) posProducts = [];
+            if (typeof _syncMutationSeq === 'number') _syncMutationSeq++;
             (data.products || []).forEach(prod => {
                 const idx = posProducts.findIndex(p => String(p.id) === String(prod.id));
                 if (idx >= 0) posProducts[idx] = prod;
@@ -7602,8 +7623,89 @@ function initApp() {
     };
 
 
+    const BASE_PAGE_TITLE = "Chinese Wala - ADIT Campus QSR & POS Platform";
+    const SCREEN_ROUTE_META = {
+        "dashboard": { slug: "dashboard", title: "Dashboard" },
+        "billing": { slug: "billing", title: "Billing" },
+        "tables": { slug: "tables", title: "Tables & Bills" },
+        "live-sales-stream": { slug: "live-sales-stream", title: "Live Sales Stream" },
+        "daily-expenses": { slug: "daily-expenses", title: "Daily Expenses" },
+        "national-overview": { slug: "national-overview", title: "National Overview" },
+        "area-manager": { slug: "area-monitoring", title: "Area Monitoring" },
+        "sop-management": { slug: "sop-management", title: "SOP Management" },
+        "opening-checklist": { slug: "opening-checklist", title: "Opening Checklist" },
+        "closing-checklist": { slug: "closing-checklist", title: "Closing Checklist" },
+        "inventory-overview": { slug: "inventory", title: "Inventory Management" },
+        "procurement-module": { slug: "procurement", title: "Smart Procurement" },
+        "auto-procurement": { slug: "auto-procurement", title: "Auto Procurement" },
+        "ai-procurement": { slug: "ai-procurement", title: "AI Procurement" },
+        "recipe-management": { slug: "recipes", title: "Recipe Costing" },
+        "wastage-management": { slug: "wastage", title: "Wastage Control" },
+        "material-reconciliation": { slug: "reconciliation", title: "Auto Reconciliation" },
+        "pl-automation": { slug: "pl-automation", title: "P&L Automation" },
+        "monthly-pl-report": { slug: "monthly-pl-report", title: "Monthly P&L Report" },
+        "branch-wise-pl": { slug: "branch-wise-pl", title: "Branch-wise P&L" },
+        "pl-management-dashboard": { slug: "pl-dashboard", title: "P&L Dashboard" },
+        "attendance-system": { slug: "attendance", title: "Attendance Tracker" },
+        "reports-portal": { slug: "reports", title: "Reports & Analytics" },
+        "item-sales-analytics": { slug: "item-sales-analytics", title: "Item Sales Analytics" },
+        "guest-intelligence": { slug: "guest-intelligence", title: "Guest Intelligence" },
+        "settings-panel": { slug: "settings", title: "Settings" },
+        "kitchen-kds": { slug: "kitchen-kds", title: "Kitchen Display" },
+        "product-sales": { slug: "product-sales", title: "Product Sales" },
+        "day-end-report": { slug: "day-end-report", title: "Day End Report" },
+        "cash-reconciliation": { slug: "cash-reconciliation", title: "Cash Reconciliation" }
+    };
+
+    function getScreenRouteMeta(screenId) {
+        if (SCREEN_ROUTE_META[screenId]) return SCREEN_ROUTE_META[screenId];
+        const navSpan = document.querySelector(`.nav-item[data-target="${screenId}"] span`);
+        const navText = navSpan ? navSpan.textContent.replace(/[^\w\s&/-]/g, '').trim() : screenId;
+        const cleanTitle = navText || String(screenId || 'Dashboard').replace(/-/g, ' ');
+        return { slug: String(screenId || 'dashboard'), title: cleanTitle };
+    }
+
+    function resolveScreenIdFromLocation() {
+        if (typeof window === "undefined") return "dashboard";
+        const rawPath = (window.location.pathname || "/").replace(/^\/+|\/+$/g, "").toLowerCase();
+        const rawHash = (window.location.hash || "").replace(/^#\/?/, "").toLowerCase();
+        const candidate = rawPath || rawHash;
+        if (!candidate || candidate === "index.html") return "dashboard";
+        if (candidate === "orders" || candidate === "order" || candidate === "pos") return "billing";
+        if (candidate === "tables-bills" || candidate === "table") return "tables";
+        if (candidate === "settings") return "settings-panel";
+
+        for (const [sid, meta] of Object.entries(SCREEN_ROUTE_META)) {
+            if (sid.toLowerCase() === candidate || meta.slug.toLowerCase() === candidate) {
+                return sid;
+            }
+        }
+        if (document.getElementById(`screen-${candidate}`)) return candidate;
+        return "dashboard";
+    }
+
+    function syncPageTitleAndUrl(screenId, historyMode = "push") {
+        const meta = getScreenRouteMeta(screenId);
+        if (typeof document !== "undefined") {
+            document.title = meta && meta.title ? `${BASE_PAGE_TITLE} - ${meta.title}` : BASE_PAGE_TITLE;
+        }
+        if (typeof window !== "undefined" && window.history && historyMode !== "none" && !window.location.protocol.startsWith("file")) {
+            const targetPath = `/${meta.slug}`;
+            const currentFull = `${window.location.pathname}${window.location.search}`;
+            if (currentFull !== targetPath) {
+                const fn = historyMode === "replace" ? "replaceState" : "pushState";
+                try {
+                    window.history[fn]({ screenId }, "", targetPath);
+                } catch (e) {}
+            }
+        }
+    }
+
     // Nav Item Click router
-    function navigateToScreen(screenId) {
+    function navigateToScreen(screenId, navOptions = {}) {
+        if (screenId === "settings-panel" && currentRole !== "owner") {
+            screenId = "dashboard";
+        }
         currentActiveScreen = screenId;
         const screens = document.querySelectorAll(".app-screen");
         screens.forEach(s => s.classList.remove("active"));
@@ -7626,11 +7728,21 @@ function initApp() {
                 item.classList.remove("active");
             }
         });
+
+        syncPageTitleAndUrl(screenId, navOptions.historyMode || "push");
         
         renderAllLists();
         if (screenId === 'live-sales-stream' || screenId === 'tables') {
             syncStateFromServer(true);
         }
+    }
+    window.navigateToScreen = navigateToScreen;
+
+    if (typeof window !== "undefined") {
+        window.addEventListener("popstate", () => {
+            const targetScreen = resolveScreenIdFromLocation();
+            navigateToScreen(targetScreen, { historyMode: "none" });
+        });
     }
 
     document.querySelectorAll(".nav-item").forEach(item => {
@@ -14041,7 +14153,7 @@ function initApp() {
                 <div class="bill-print-section">
                 <div class="receipt-header">
                     <div class="receipt-brand-logo-container" style="width: 160px; height: auto; display: block; margin: 0 auto 8px; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.1));">
-                        <img src="chinese_wala_logo.svg" alt="Chinese Wala ADIT Campus Logo" style="width: 100%; height: auto; display: block; border-radius: 4px;"/>
+                        <img src="/chinese_wala_logo.svg" alt="Chinese Wala ADIT Campus Logo" style="width: 100%; height: auto; display: block; border-radius: 4px;"/>
                     </div>
                     <div style="font-size:10px;">Store: ${order.store || currentStore}</div>
                     ${(order.store || currentStore).includes('ADIT CAMPUS') ? '<div style="font-size:10px;">Contact: +91 9428510400</div>' : ''}
@@ -15819,7 +15931,7 @@ function initApp() {
         
         const qrContainer = document.getElementById("payModalQRCode");
         if (qrContainer) {
-            qrContainer.innerHTML = `<img src="upi_qr.jpg" alt="UPI QR Code" style="width:200px; height:200px;" />`;
+            qrContainer.innerHTML = `<img src="/upi_qr.jpg" alt="UPI QR Code" style="width:200px; height:200px;" />`;
         }
 
         const timerLbl = document.getElementById("payModalTimer");
@@ -16729,7 +16841,7 @@ function initApp() {
     
     const overlay = document.getElementById("login-overlay");
     if (overlay) overlay.style.display = "none";
-    setRole("owner");
+    setRole("owner", resolveScreenIdFromLocation(), { historyMode: "replace" });
     ensureSocketConnected();
     syncStateFromServer(true);
 
@@ -17995,7 +18107,8 @@ function initApp() {
 
     bindGlobalPOSAndTableListeners();
     const initialRole = localStorage.getItem("bk_current_role_key") || "owner";
-    setRole(initialRole);
+    const initialRouteScreen = resolveScreenIdFromLocation();
+    setRole(initialRole, initialRouteScreen, { historyMode: "replace" });
 }
 
 
