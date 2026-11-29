@@ -22,6 +22,23 @@ const upload = multer({ storage: multer.memoryStorage() });
 const JWT_SECRET = process.env.JWT_SECRET || 'badi_katori_secret_key_12345';
 const app = express();
 const PORT = process.env.PORT || 3000;
+const isServerlessRuntime = Boolean(process.env.VERCEL || process.env.NOW_REGION || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NEXT_RUNTIME || require.main !== module);
+let _ioServer = null;
+const io = {
+  emit: (...args) => {
+    if (_ioServer) _ioServer.emit(...args);
+  }
+};
+let _readyPromise = null;
+function ensureServerReady() {
+  if (!_readyPromise) {
+    _readyPromise = Promise.resolve(dbReady).then(() => {
+      syncInventoryCostsFromRecipes();
+    });
+  }
+  return _readyPromise;
+}
+app.use((req, res, next) => ensureServerReady().then(() => next()).catch(next));
 
 // Enable HTTP GZIP response compression for fast data transfer
 app.use(compression());
@@ -118,7 +135,8 @@ app.get('/api/config', (req, res) => {
   res.json({
     supplierPhone: process.env.SUPPLIER_PHONE || '+91 99786 73137',
     supplierEmail: process.env.SUPPLIER_EMAIL || 'supplies@badikatori.com',
-    supplierName: process.env.SUPPLIER_NAME || 'GM Supplies'
+    supplierName: process.env.SUPPLIER_NAME || 'GM Supplies',
+    realtimeSocket: !isServerlessRuntime
   });
 });
 
@@ -2644,22 +2662,24 @@ app.post('/api/telegram/webhook', async (req, res) => {
   }
 });
 
-// Auto-register Telegram Webhook URL on startup
-(async () => {
-  try {
-    const token = process.env.TELEGRAM_BOT_TOKEN || '7912100960:AAGQXpd1mTWfOt3bAyuVvio0QBcnzNEUKK4';
-    const webhookUrl = 'https://ops.badikatori.in/api/telegram/webhook';
-    const res = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: webhookUrl, allowed_updates: ['callback_query', 'message'] })
-    });
-    const data = await res.json();
-    console.log('Auto-registered Telegram Webhook:', data);
-  } catch (err) {
-    console.warn('Failed to auto-register Telegram Webhook:', err.message);
-  }
-})();
+// Auto-register Telegram Webhook URL on startup (only when running standalone server)
+if (require.main === module) {
+  (async () => {
+    try {
+      const token = process.env.TELEGRAM_BOT_TOKEN || '7912100960:AAGQXpd1mTWfOt3bAyuVvio0QBcnzNEUKK4';
+      const webhookUrl = 'https://ops.badikatori.in/api/telegram/webhook';
+      const res = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: webhookUrl, allowed_updates: ['callback_query', 'message'] })
+      });
+      const data = await res.json();
+      console.log('Auto-registered Telegram Webhook:', data);
+    } catch (err) {
+      console.warn('Failed to auto-register Telegram Webhook:', err.message);
+    }
+  })();
+}
 
 app.post('/api/pos/requisitions/:id/status', authenticateToken, async (req, res) => {
   const { id } = req.params;
@@ -3598,8 +3618,10 @@ app.post('/api/training/handbook/upload', authenticateToken, upload.single('file
   }
 
   try {
-    // Save file physically to /public/handbook/
-    const handbookDir = path.join(__dirname, 'public', 'handbook');
+    // Save file physically to /public/handbook/ (or /tmp/handbook on read-only serverless)
+    const handbookDir = isServerlessRuntime
+      ? path.join('/tmp', 'handbook')
+      : path.join(__dirname, 'public', 'handbook');
     fs.mkdirSync(handbookDir, { recursive: true });
     const targetFilePath = path.join(handbookDir, file.originalname);
     fs.writeFileSync(targetFilePath, file.buffer);
@@ -4771,6 +4793,15 @@ app.post('/api/pos/products/upload-image', authenticateToken, upload.single('ima
     const allowedExt = ['.jpg', '.jpeg', '.png', '.webp'].includes(extRaw) ? extRaw : '.jpg';
     const fileName = `custom-${Date.now()}-${Math.floor(Math.random() * 10000)}${allowedExt}`;
 
+    if (isServerlessRuntime) {
+      if (file.buffer.length > 2 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Please select an image smaller than 2 MB on serverless hosting.' });
+      }
+      const mimeMap = { '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
+      const mime = file.mimetype || mimeMap[allowedExt] || 'image/jpeg';
+      return res.json({ success: true, imageUrl: `data:${mime};base64,${file.buffer.toString('base64')}` });
+    }
+
     const publicImagesDir = path.join(__dirname, 'public', 'images');
     fs.mkdirSync(publicImagesDir, { recursive: true });
     fs.writeFileSync(path.join(publicImagesDir, fileName), file.buffer);
@@ -5847,58 +5878,6 @@ app.post('/api/pos/returns', authenticateToken, (req, res) => {
   }
 });
 
-// === Wrap Server with HTTP & Socket.IO ===
-const http = require('http');
-const { Server } = require('socket.io');
-
-const server = http.createServer(app);
-const io = new Server(server, {
-  cors: {
-    origin: "*",
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
-  }
-});
-
-io.use((socket, next) => {
-  const token = socket.handshake.auth.token;
-  if (!token) {
-    return next(new Error('Authentication error: Token required'));
-  }
-  jwt.verify(token, JWT_SECRET, (err, decoded) => {
-    if (err) return next(new Error('Authentication error: Invalid token'));
-    socket.user = decoded;
-    next();
-  });
-});
-
-io.on('connection', (socket) => {
-  console.log('Authenticated client connected to Socket.IO:', socket.id);
-  socket.on('disconnect', () => {
-    console.log('Client disconnected from Socket.IO:', socket.id);
-  });
-});
-
-app.set('io', io);
-
-// Catch-all route to serve integrated frontend Single Page Application
-app.use((req, res, next) => {
-  if (req.method !== 'GET') {
-    return next();
-  }
-  if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) {
-    return next();
-  }
-  const distIndex = path.join(__dirname, 'dist', 'index.html');
-  if (fs.existsSync(distIndex)) {
-    return res.sendFile(distIndex);
-  }
-  const rootIndex = path.join(__dirname, 'index.html');
-  if (fs.existsSync(rootIndex)) {
-    return res.sendFile(rootIndex);
-  }
-  next();
-});
-
 async function sendBackgroundNotification(orderId) {
   try {
     const order = db.prepare('SELECT * FROM pos_orders WHERE id = ?').get(orderId);
@@ -5922,24 +5901,79 @@ async function sendBackgroundNotification(orderId) {
   }
 }
 
-// Fallback to serve index.html for single page layout (placed after all API routes)
-app.get(/.*/, (req, res) => {
-  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  const distIndex = path.join(__dirname, 'dist', 'index.html');
-  if (fs.existsSync(distIndex)) {
-    res.sendFile(distIndex);
-  } else {
-    res.sendFile(path.join(__dirname, 'index.html'));
-  }
-});
+if (require.main === module) {
+  // === Wrap Server with HTTP & Socket.IO ===
+  const http = require('http');
+  const { Server } = require('socket.io');
 
-// Start Server after DB seeding is complete
-dbReady.then(() => {
-  syncInventoryCostsFromRecipes();
-  server.listen(PORT, () => {
-    console.log(`Server is running at http://localhost:${PORT}`);
+  const server = http.createServer(app);
+  _ioServer = new Server(server, {
+    cors: {
+      origin: "*",
+      methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+    }
   });
-}).catch(err => {
-  console.error("Failed to seed database on startup:", err);
-  process.exit(1);
-});
+
+  _ioServer.use((socket, next) => {
+    const token = socket.handshake.auth.token;
+    if (!token) {
+      return next(new Error('Authentication error: Token required'));
+    }
+    jwt.verify(token, JWT_SECRET, (err, decoded) => {
+      if (err) return next(new Error('Authentication error: Invalid token'));
+      socket.user = decoded;
+      next();
+    });
+  });
+
+  _ioServer.on('connection', (socket) => {
+    console.log('Authenticated client connected to Socket.IO:', socket.id);
+    socket.on('disconnect', () => {
+      console.log('Client disconnected from Socket.IO:', socket.id);
+    });
+  });
+
+  app.set('io', io);
+
+  // Catch-all route to serve integrated frontend Single Page Application
+  app.use((req, res, next) => {
+    if (req.method !== 'GET') {
+      return next();
+    }
+    if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) {
+      return next();
+    }
+    const distIndex = path.join(__dirname, 'dist', 'index.html');
+    if (fs.existsSync(distIndex)) {
+      return res.sendFile(distIndex);
+    }
+    const rootIndex = path.join(__dirname, 'index.html');
+    if (fs.existsSync(rootIndex)) {
+      return res.sendFile(rootIndex);
+    }
+    next();
+  });
+
+  // Fallback to serve index.html for single page layout (placed after all API routes)
+  app.get(/.*/, (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    const distIndex = path.join(__dirname, 'dist', 'index.html');
+    if (fs.existsSync(distIndex)) {
+      res.sendFile(distIndex);
+    } else {
+      res.sendFile(path.join(__dirname, 'index.html'));
+    }
+  });
+
+  // Start Server after DB seeding is complete
+  ensureServerReady().then(() => {
+    server.listen(PORT, () => {
+      console.log(`Server is running at http://localhost:${PORT}`);
+    });
+  }).catch(err => {
+    console.error("Failed to seed database on startup:", err);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, dbReady: ensureServerReady };

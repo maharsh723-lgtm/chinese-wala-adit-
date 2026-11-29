@@ -1,11 +1,25 @@
 const { DatabaseSync } = require('node:sqlite');
+const fs = require('fs');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, 'env', '.env') });
 const XLSX = require('xlsx');
 const { hashPassword } = require('./src/cryptoHelper.cjs');
 
 const dbFilename = process.env.DB_FILE || 'database.db';
-const dbPath = path.isAbsolute(dbFilename) ? dbFilename : path.join(__dirname, dbFilename);
+const directDbPath = path.isAbsolute(dbFilename)
+  ? dbFilename
+  : (fs.existsSync(path.join(__dirname, dbFilename))
+      ? path.join(__dirname, dbFilename)
+      : path.join(process.cwd(), dbFilename));
+const isServerless = Boolean(process.env.VERCEL || process.env.NOW_REGION || process.env.AWS_LAMBDA_FUNCTION_NAME);
+let dbPath = directDbPath;
+if (isServerless && !path.isAbsolute(dbFilename)) {
+  const tmpDbPath = path.join('/tmp', path.basename(dbFilename));
+  if (!fs.existsSync(tmpDbPath) && fs.existsSync(directDbPath)) {
+    fs.copyFileSync(directDbPath, tmpDbPath);
+  }
+  dbPath = tmpDbPath;
+}
 const db = new DatabaseSync(dbPath);
 db.exec("PRAGMA busy_timeout = 10000;");
 db.exec("PRAGMA journal_mode = WAL;");

@@ -7690,7 +7690,13 @@ function initApp() {
     function syncPageTitleAndUrl(screenId, historyMode = "replace") {
         const meta = getScreenRouteMeta(screenId);
         if (typeof document !== "undefined") {
-            document.title = meta && meta.title ? `${BASE_PAGE_TITLE} - ${meta.title}` : BASE_PAGE_TITLE;
+            const targetTitle = meta && meta.title ? `${BASE_PAGE_TITLE} - ${meta.title}` : BASE_PAGE_TITLE;
+            document.title = targetTitle;
+            setTimeout(() => {
+                if (currentActiveScreen === screenId && document.title !== targetTitle) {
+                    document.title = targetTitle;
+                }
+            }, 120);
         }
         if (typeof window !== "undefined" && window.history && historyMode !== "none" && !window.location.protocol.startsWith("file")) {
             const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -11096,11 +11102,14 @@ function initApp() {
     // ==========================================================================
 
     function ensureSocketConnected() {
-        if (!socket && typeof io !== 'undefined') {
-            socket = io(API_BASE || window.location.origin, {
+        const allowSocket = typeof io !== 'undefined' && !/\.vercel\.app$/i.test(window.location.hostname || '');
+        if (!socket && allowSocket) {
+            socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, {
                 transports: ['websocket', 'polling'],
                 auth: { token: localStorage.getItem('bk_jwt_token') }
-            });
+            }));
+            if (socket._cwAppBound) return;
+            socket._cwAppBound = true;
             socket.on('stock_alert', (data) => {
                 showToast(`Low Stock Alert: ${data.label} in ${data.store}! Only ${data.stock} left.`);
                 syncStateFromServer(true);
@@ -14546,13 +14555,15 @@ function initApp() {
     }
 
     function initDeliveryAndKDSModule() {
-        if (!socket && typeof io !== 'undefined') {
-            socket = io(API_BASE || window.location.origin, {
+        const allowSocket = typeof io !== 'undefined' && !/\.vercel\.app$/i.test(window.location.hostname || '');
+        if (!socket && allowSocket) {
+            socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, {
                 transports: ['websocket', 'polling'],
                 auth: { token: localStorage.getItem('bk_jwt_token') }
-            });
+            }));
         }
-        if (socket) {
+        if (socket && !socket._cwKdsBound) {
+            socket._cwKdsBound = true;
             socket.on('delivery_order_update', () => {
                 syncStateFromServer();
             });
