@@ -13,11 +13,15 @@ const { db, dbReady, getEstimatedUnitCost, syncAndRepairInventoryUnitCosts, reso
 const jwt = require('jsonwebtoken');
 const { hashPassword, verifyPassword } = require('./src/cryptoHelper.cjs');
 const XLSX = require('xlsx');
-const PDFDocument = require('pdfkit');
 const fs = require('fs');
 const multer = require('multer');
-const pdf = require('pdf-parse');
 const upload = multer({ storage: multer.memoryStorage() });
+function getPDFDocument() {
+  return require('pdfkit');
+}
+function getPdfParser() {
+  return require('pdf-parse');
+}
 
 const JWT_SECRET = process.env.JWT_SECRET || 'badi_katori_secret_key_12345';
 const app = express();
@@ -1479,6 +1483,7 @@ app.get('/api/export/pdf', authenticateToken, (req, res) => {
       return res.status(400).json({ error: "No data available for export." });
     }
 
+    const PDFDocument = getPDFDocument();
     const doc = new PDFDocument({ margin: 50 });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${data.activeBranch}_PnL_${new Date().toISOString().split('T')[0]}.pdf"`);
@@ -3301,6 +3306,7 @@ app.get('/api/pos/requisitions/:id/pdf', authenticateToken, async (req, res) => 
     }
     
     // Create the PDF
+    const PDFDocument = getPDFDocument();
     const doc = new PDFDocument({ margin: 50 });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="PO_${po.id}.pdf"`);
@@ -3628,6 +3634,7 @@ app.post('/api/training/handbook/upload', authenticateToken, upload.single('file
 
     // Parse the PDF buffer
     console.log(`Parsing uploaded PDF handbook: ${file.originalname}`);
+    const pdf = getPdfParser();
     const parser = new pdf.PDFParse(new Uint8Array(file.buffer));
     const parsedText = await parser.getText();
     const pagesCount = parsedText.pages.length;
@@ -4852,6 +4859,7 @@ app.post('/api/pos/products/parse-import', authenticateToken, upload.single('fil
     if (isExcel) {
       extracted = parseMenuExcelBuffer(file.buffer, knownSegments);
     } else {
+      const pdf = getPdfParser();
       parser = new pdf.PDFParse(new Uint8Array(file.buffer));
       const parsedPdf = await parser.getText();
       const pageTexts = Array.isArray(parsedPdf && parsedPdf.pages)

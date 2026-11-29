@@ -1,9 +1,39 @@
-const { DatabaseSync } = require('node:sqlite');
 const fs = require('fs');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, 'env', '.env') });
 const XLSX = require('xlsx');
 const { hashPassword } = require('./src/cryptoHelper.cjs');
+
+let SqliteDriver = null;
+let usingBetterSqlite3 = false;
+try {
+  SqliteDriver = require('node:sqlite').DatabaseSync;
+} catch (e1) {
+  try {
+    SqliteDriver = require('better-sqlite3');
+    usingBetterSqlite3 = true;
+  } catch (e2) {
+    throw new Error(`No SQLite driver available (node:sqlite: ${e1.message}; better-sqlite3: ${e2.message})`);
+  }
+}
+
+function createCompatDb(driverInstance, coerceBindings) {
+  if (!coerceBindings) return driverInstance;
+  const normalizeArg = (v) => (v === undefined ? null : (typeof v === 'boolean' ? (v ? 1 : 0) : v));
+  const normalizeArgs = (args) => args.map(normalizeArg);
+  return {
+    exec: (sql) => driverInstance.exec(sql),
+    close: () => driverInstance.close(),
+    prepare: (sql) => {
+      const stmt = driverInstance.prepare(sql);
+      return {
+        all: (...args) => stmt.all(...normalizeArgs(args)),
+        get: (...args) => stmt.get(...normalizeArgs(args)),
+        run: (...args) => stmt.run(...normalizeArgs(args)),
+      };
+    },
+  };
+}
 
 const dbFilename = process.env.DB_FILE || 'database.db';
 const directDbPath = path.isAbsolute(dbFilename)
@@ -20,12 +50,17 @@ if (isServerless && !path.isAbsolute(dbFilename)) {
   }
   dbPath = tmpDbPath;
 }
-const db = new DatabaseSync(dbPath);
-db.exec("PRAGMA busy_timeout = 10000;");
-db.exec("PRAGMA journal_mode = WAL;");
-db.exec("PRAGMA synchronous = NORMAL;");
-db.exec("PRAGMA cache_size = -64000;"); // 64MB cache in RAM
-db.exec("PRAGMA temp_store = MEMORY;");
+const rawDb = new SqliteDriver(dbPath);
+const db = createCompatDb(rawDb, usingBetterSqlite3);
+try {
+  db.exec("PRAGMA busy_timeout = 10000;");
+  db.exec("PRAGMA journal_mode = WAL;");
+  db.exec("PRAGMA synchronous = NORMAL;");
+  db.exec("PRAGMA cache_size = -64000;"); // 64MB cache in RAM
+  db.exec("PRAGMA temp_store = MEMORY;");
+} catch (pragmaErr) {
+  console.warn('SQLite PRAGMA warning:', pragmaErr.message);
+}
 
 console.log(`Database initialized at: ${dbPath}`);
 

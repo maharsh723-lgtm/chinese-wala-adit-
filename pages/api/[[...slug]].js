@@ -4,18 +4,19 @@ import 'dotenv';
 import 'express';
 import 'compression';
 import 'multer';
-import 'pdf-parse';
 import 'pdfkit';
 import 'xlsx';
 import 'jsonwebtoken';
+import 'better-sqlite3';
 
-const require = createRequire(import.meta.url);
 let cachedServer = null;
 
 function getServerModule() {
   if (!cachedServer) {
+    const pkgPath = path.join(process.cwd(), 'package.json');
+    const cjsRequire = createRequire(pkgPath);
     const serverPath = path.join(process.cwd(), 'server.cjs');
-    cachedServer = require(serverPath);
+    cachedServer = cjsRequire(serverPath);
   }
   return cachedServer;
 }
@@ -28,11 +29,21 @@ export const config = {
 };
 
 export default async function handler(req, res) {
-  const { app, dbReady } = getServerModule();
-  if (typeof dbReady === 'function') {
-    await dbReady();
-  } else {
-    await dbReady;
+  try {
+    const { app, dbReady } = getServerModule();
+    if (typeof dbReady === 'function') {
+      await dbReady();
+    } else {
+      await dbReady;
+    }
+    return app(req, res);
+  } catch (err) {
+    console.error('[API Handler Error]', err);
+    if (!res.headersSent) {
+      res.status(500).json({
+        error: err?.message || 'Internal Server Error',
+        code: err?.code || 'API_INIT_ERROR',
+      });
+    }
   }
-  return app(req, res);
 }

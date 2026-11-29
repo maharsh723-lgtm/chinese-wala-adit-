@@ -39,6 +39,8 @@ const nextConfig = {
       './server.cjs',
       './db.cjs',
       './src/cryptoHelper.cjs',
+      './node_modules/pdf-parse/**/*',
+      './node_modules/pdfjs-dist/**/*',
     ],
   },
   async rewrites() {
