@@ -12648,29 +12648,6 @@ function initApp() {
             });
         }
 
-        const reprintBtn = document.getElementById("btnReprintBill");
-        if (reprintBtn && !reprintBtn.dataset.listenerBound) {
-            reprintBtn.dataset.listenerBound = "true";
-            reprintBtn.addEventListener("click", () => {
-                let oid = prompt("Enter Order ID to reprint receipt (leave blank for latest order):");
-                if (oid === null) return;
-                oid = oid.trim();
-                let order = null;
-                if (oid) {
-                    order = posOrders.find(o => o.id === oid);
-                } else if (window.activeReceiptOrder) {
-                    order = window.activeReceiptOrder;
-                } else if (posOrders && posOrders.length > 0) {
-                    order = posOrders[posOrders.length - 1];
-                }
-                if (!order) {
-                    alert("No order found to print!");
-                    return;
-                }
-                window.reprintBill(order.id);
-            });
-        }
-
         // --- NEW COMMAND DOCK EVENT LISTENERS ---
         const voidItemBtn = document.getElementById("btnVoidItem");
         if (voidItemBtn && !voidItemBtn.dataset.listenerBound) {
@@ -12708,49 +12685,6 @@ function initApp() {
                 renderPosProductsList();
                 renderPosCartList();
                 showToast("Quantity reduced.");
-            });
-        }
-
-        const printKotBtn = document.getElementById("btnPrintKOT");
-        if (printKotBtn && !printKotBtn.dataset.listenerBound) {
-            printKotBtn.dataset.listenerBound = "true";
-            printKotBtn.addEventListener("click", () => {
-                if (posCart && posCart.length > 0) {
-                    const tempOrder = {
-                        id: posEditingOrder ? posEditingOrder.id : ("ORDER-" + Date.now()),
-                        customerName: "Guest",
-                        orderType: posOrderType || "Dine In",
-                        tableName: posSelectedTable,
-                        items: posCart.map(c => ({
-                            productName: c.productName || c.name || 'Item',
-                            quantity: c.quantity || 1,
-                            price: c.price || 0,
-                            modifiers: c.modifiers || []
-                        })),
-                        subtotal: 0,
-                        grandTotal: 0,
-                        date: new Date().toISOString().split("T")[0],
-                        time: new Date().toTimeString().split(" ")[0],
-                        tokenNumber: posNextToken,
-                        kotNumber: "KOT-" + String((posOrders || []).length + 1).padStart(2, '0'),
-                        store: currentStore
-                    };
-                    renderGSTInvoice(tempOrder);
-                    document.body.classList.add('print-kot-only');
-                    document.body.classList.remove('print-bill-only');
-                    const invoiceModal = document.getElementById("modalPOSInvoice");
-                    if (invoiceModal) invoiceModal.style.display = "flex";
-                    setTimeout(() => {
-                        window.print();
-                        document.body.classList.remove('print-kot-only');
-                    }, 300);
-                } else if (window.activeReceiptOrder) {
-                    window.reprintKOT(window.activeReceiptOrder.id);
-                } else if (posOrders && posOrders.length > 0) {
-                    window.reprintKOT(posOrders[posOrders.length - 1].id);
-                } else {
-                    alert("No items in cart or recent order to print KOT!");
-                }
             });
         }
 
@@ -13153,25 +13087,11 @@ function initApp() {
         incrementToken();
         if (typeof renderTablesScreen === 'function') renderTablesScreen();
 
-        // Render and immediately print KOT for the kitchen (without opening the customer settlement modal)
-        renderGSTInvoice(orderObj);
         const invoiceModalEl = document.getElementById("modalPOSInvoice");
         if (invoiceModalEl) invoiceModalEl.style.display = "none";
-        requestAnimationFrame(() => {
-            setTimeout(() => {
-                if (typeof window.triggerThermalPrint === 'function') {
-                    window.triggerThermalPrint('kot', false);
-                } else {
-                    document.body.classList.add('print-kot-only');
-                    document.body.classList.remove('print-bill-only');
-                    window.print();
-                    setTimeout(() => document.body.classList.remove('print-kot-only'), 500);
-                }
-            }, 50);
-        });
 
         const targetLabel = orderObj.tableName || orderObj.orderType || 'Order';
-        showToast(`Order #${orderObj.tokenNumber} saved for ${targetLabel} & KOT sent to print.`);
+        showToast(`Order #${orderObj.tokenNumber} saved for ${targetLabel}!`);
     }
 
     function getActiveOrdersGrouped(storeName) {
@@ -16810,12 +16730,6 @@ function initApp() {
         } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
             e.preventDefault();
             document.getElementById("btnOpenDrawer")?.click();
-        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
-            e.preventDefault();
-            document.getElementById("btnReprintBill")?.click();
-        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-            e.preventDefault();
-            document.getElementById("btnPrintKOT")?.click();
         }
     });
 
