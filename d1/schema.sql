@@ -530,7 +530,8 @@ CREATE TRIGGER IF NOT EXISTS after_insert_pos_order
   AFTER INSERT ON pos_orders
   BEGIN
     INSERT OR REPLACE INTO transactions (id, branch_id, type, category, amount, date)
-    VALUES ('order-' || NEW.id, NEW.store, 'income', COALESCE(NEW.orderType, 'Dine In'), NEW.grandTotal, NEW.date);
+    SELECT 'order-' || NEW.id, NEW.store, 'income', COALESCE(NEW.orderType, 'Dine In'), NEW.grandTotal, NEW.date
+    WHERE COALESCE(NEW.status, '') NOT IN ('Cancelled', 'Deleted', 'Refunded', 'Active');
   END;
 
 CREATE TRIGGER IF NOT EXISTS after_insert_purchase
@@ -559,9 +560,9 @@ CREATE TRIGGER IF NOT EXISTS after_update_pos_order
   AFTER UPDATE ON pos_orders
   BEGIN
     DELETE FROM transactions WHERE id = 'order-' || OLD.id;
-    INSERT INTO transactions (id, branch_id, type, category, amount, date)
+    INSERT OR REPLACE INTO transactions (id, branch_id, type, category, amount, date)
     SELECT 'order-' || NEW.id, NEW.store, 'income', COALESCE(NEW.orderType, 'Dine In'), NEW.grandTotal, NEW.date
-    WHERE NEW.status != 'Cancelled';
+    WHERE COALESCE(NEW.status, '') NOT IN ('Cancelled', 'Deleted', 'Refunded', 'Active');
   END;
 
 CREATE TRIGGER IF NOT EXISTS after_update_purchase

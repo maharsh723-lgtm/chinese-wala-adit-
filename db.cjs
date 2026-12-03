@@ -537,22 +537,7 @@ try {
 } catch(e) {
   console.warn("Index creation notice:", e);
 }
-// Clean up any test/phantom orders between 130 and 138
-try {
-  const phantomOrders = db.prepare(`
-    SELECT id FROM pos_orders 
-    WHERE (CAST(SUBSTR(id, INSTR(id, 'order-') + 6) AS INTEGER) >= 130 AND CAST(SUBSTR(id, INSTR(id, 'order-') + 6) AS INTEGER) <= 138)
-       OR (dToken IS NOT NULL AND (dToken LIKE '%130%' OR dToken LIKE '%131%' OR dToken LIKE '%132%' OR dToken LIKE '%133%' OR dToken LIKE '%134%' OR dToken LIKE '%135%' OR dToken LIKE '%136%' OR dToken LIKE '%137%' OR dToken LIKE '%138%'))
-  `).all();
-  if (phantomOrders.length > 0) {
-    const ids = phantomOrders.map(o => o.id);
-    const placeholders = ids.map(() => '?').join(',');
-    db.prepare(`DELETE FROM pos_orders WHERE id IN (${placeholders})`).run(...ids);
-    db.prepare(`DELETE FROM pos_order_items WHERE orderId IN (${placeholders})`).run(...ids);
-  }
-} catch(e) {
-  console.warn("Clean phantom orders note:", e);
-}
+// Historical startup phantom-order deletion disabled to prevent deleting real delivery tokens (D-130..D-138).
 
 
 
@@ -1537,7 +1522,7 @@ db.exec(`
   BEGIN
     INSERT OR REPLACE INTO transactions (id, branch_id, type, category, amount, date)
     SELECT 'order-' || NEW.id, NEW.store, 'income', COALESCE(NEW.orderType, 'Dine In'), NEW.grandTotal, NEW.date
-    WHERE NEW.status NOT IN ('Cancelled', 'Deleted', 'Refunded');
+    WHERE COALESCE(NEW.status, '') NOT IN ('Cancelled', 'Deleted', 'Refunded', 'Active');
   END;
 
   CREATE TRIGGER after_update_pos_order
@@ -1546,7 +1531,7 @@ db.exec(`
     DELETE FROM transactions WHERE id = 'order-' || OLD.id;
     INSERT INTO transactions (id, branch_id, type, category, amount, date)
     SELECT 'order-' || NEW.id, NEW.store, 'income', COALESCE(NEW.orderType, 'Dine In'), NEW.grandTotal, NEW.date
-    WHERE NEW.status NOT IN ('Cancelled', 'Deleted', 'Refunded');
+    WHERE COALESCE(NEW.status, '') NOT IN ('Cancelled', 'Deleted', 'Refunded', 'Active');
   END;
 
   CREATE TRIGGER after_delete_pos_order
@@ -2068,7 +2053,7 @@ try {
     );
     console.log("Migration: Added owner user (bk2022)");
   } else {
-    db.prepare("UPDATE employees SET password = ? WHERE id = 'bk2022'").run(hashPassword("bkoperation/89*"));
+    db.prepare("UPDATE employees SET password = ? WHERE id = 'bk2022' AND (password IS NULL OR password = '')").run(hashPassword("bkoperation/89*"));
   }
 
   // Manager
@@ -2088,11 +2073,11 @@ try {
     );
     console.log("Migration: Added manager user (manager/123)");
   } else {
-    db.prepare("UPDATE employees SET password = ? WHERE id = 'manager/123'").run(hashPassword("managerbk/09#"));
+    db.prepare("UPDATE employees SET password = ? WHERE id = 'manager/123' AND (password IS NULL OR password = '')").run(hashPassword("managerbk/09#"));
   }
 
-  // Update existing individual branch manager passwords as well to simplify
-  db.prepare("UPDATE employees SET password = ? WHERE roleKey = 'sm'").run(hashPassword("managerbk/09#"));
+  // Preserve custom manager passwords if already set
+  db.prepare("UPDATE employees SET password = ? WHERE roleKey = 'sm' AND (password IS NULL OR password = '')").run(hashPassword("managerbk/09#"));
 
   // Ensure all POS items including Kachori have available stock >= 100
   db.prepare("UPDATE pos_products SET stock = 100 WHERE stock <= 0 OR stock IS NULL").run();

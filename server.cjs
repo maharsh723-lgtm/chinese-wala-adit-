@@ -209,9 +209,8 @@ app.get('/api/state', authenticateToken, (req, res) => {
       retailPrice: row.retailPrice
     }));
 
-    // 10. Product Sales (last 30 days)
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    const productSales = db.prepare('SELECT * FROM product_sales WHERE date >= ?').all(thirtyDaysAgo);
+    // 10. Product Sales (no short date expiration; newest 5000 rows)
+    const productSales = db.prepare('SELECT * FROM product_sales ORDER BY date DESC LIMIT 5000').all();
 
     // 11. POS Specific Tables
     const posProducts = db.prepare('SELECT * FROM pos_products').all();
@@ -219,28 +218,24 @@ app.get('/api/state', authenticateToken, (req, res) => {
     const posCustomers = db.prepare('SELECT * FROM pos_customers').all();
     const posTables = db.prepare('SELECT * FROM pos_tables').all();
     const posCoupons = db.prepare('SELECT * FROM pos_coupons').all();
-    // Fetch POS data for the last 60 days so all current and recent month orders are loaded
-    const sixtyDaysAgo = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    const posOrders = db.prepare('SELECT * FROM pos_orders WHERE date >= ?').all(sixtyDaysAgo);
+    // Load all active/historical orders, expenses, purchases, and audit logs without 30/60d disappearance
+    const posOrders = db.prepare('SELECT * FROM pos_orders ORDER BY date DESC, time DESC LIMIT 5000').all();
     
-    // Fast single JOIN for posOrderItems instead of mapping thousands of parameter placeholders
     const posOrderItems = db.prepare(`
       SELECT oi.* FROM pos_order_items oi
-      JOIN pos_orders o ON oi.orderId = o.id
-      WHERE o.date >= ?
-    `).all(sixtyDaysAgo);
+      WHERE oi.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 5000)
+    `).all();
 
-    // Fast filter for posKitchenOrders to avoid full historical table scans
     const posKitchenOrders = db.prepare(`
       SELECT ko.* FROM pos_kitchen_orders ko
       WHERE ko.status IN ('Pending', 'In Progress', 'Ready')
-         OR ko.orderId IN (SELECT id FROM pos_orders WHERE date >= ?)
-    `).all(sixtyDaysAgo);
+         OR ko.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 5000)
+    `).all();
 
-    const posAuditLogs = db.prepare("SELECT * FROM pos_audit_logs WHERE timestamp >= datetime('now', '-7 days')").all();
-    const posStockMovement = db.prepare('SELECT * FROM pos_stock_movement WHERE timestamp >= ?').all(sixtyDaysAgo);
-    const purchases = db.prepare('SELECT * FROM purchases WHERE date >= ?').all(sixtyDaysAgo);
-    const expenses = db.prepare('SELECT * FROM expenses WHERE date >= ?').all(sixtyDaysAgo);
+    const posAuditLogs = db.prepare("SELECT * FROM pos_audit_logs ORDER BY timestamp DESC LIMIT 1000").all();
+    const posStockMovement = db.prepare('SELECT * FROM pos_stock_movement ORDER BY timestamp DESC LIMIT 2000').all();
+    const purchases = db.prepare('SELECT * FROM purchases ORDER BY date DESC LIMIT 5000').all();
+    const expenses = db.prepare('SELECT * FROM expenses ORDER BY date DESC LIMIT 5000').all();
 
     const topSellingByStore = {};
     try {
@@ -251,10 +246,10 @@ app.get('/api/state', authenticateToken, (req, res) => {
         SELECT o.store, oi.productName, SUM(oi.quantity) as qty
         FROM pos_order_items oi
         JOIN pos_orders o ON oi.orderId = o.id
-        WHERE o.date >= ? AND o.status NOT IN ('Refunded', 'Cancelled', 'Deleted', 'Active')
+        WHERE o.status NOT IN ('Refunded', 'Cancelled', 'Deleted', 'Active')
         GROUP BY o.store, oi.productName
         ORDER BY o.store, qty DESC
-      `).all(sixtyDaysAgo);
+      `).all();
 
       for (const r of topRows) {
         if (topSellingByStore[r.store] && topSellingByStore[r.store].length < 5) {
