@@ -9,7 +9,18 @@ import 'xlsx';
 import 'jsonwebtoken';
 import 'better-sqlite3';
 
+import { handleCloudflareApiRequest } from '../../lib/cfD1Api';
+
 let cachedServer = null;
+
+function getCloudflareEnv() {
+  try {
+    const ctx = globalThis[Symbol.for('__cloudflare-context__')];
+    return ctx && ctx.env ? ctx.env : null;
+  } catch {
+    return null;
+  }
+}
 
 function getServerModule() {
   if (!cachedServer) {
@@ -30,6 +41,11 @@ export const config = {
 
 export default async function handler(req, res) {
   try {
+    const cfEnv = getCloudflareEnv();
+    if (cfEnv && cfEnv.DB) {
+      return await handleCloudflareApiRequest(req, res, cfEnv);
+    }
+
     const { app, dbReady } = getServerModule();
     if (typeof dbReady === 'function') {
       await dbReady();

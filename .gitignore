@@ -55,3 +55,6 @@ desktop.ini
 .temp/
 temp/
 tmp/
+.open-next/
+.wrangler/
+.dev.vars

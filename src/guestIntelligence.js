@@ -965,7 +965,7 @@ function _initThisModule() {
     }
 
     // Listen to real-time events via Socket.IO
-    if (typeof io !== "undefined" && !/\.vercel\.app$/i.test(window.location.hostname || "")) {
+    if (typeof io !== "undefined" && !/\.(vercel\.app|workers\.dev)$/i.test(window.location.hostname || "")) {
         const socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, { transports: ['websocket', 'polling'] }));
         socket.on("order_placed", () => {
             console.log("Real-time checkout event, refreshing Guest Intelligence state...");
