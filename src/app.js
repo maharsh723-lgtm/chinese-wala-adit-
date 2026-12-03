@@ -11102,7 +11102,7 @@ function initApp() {
     // ==========================================================================
 
     function ensureSocketConnected() {
-        const allowSocket = typeof io !== 'undefined' && !/\.(vercel\.app|workers\.dev)$/i.test(window.location.hostname || '');
+        const allowSocket = typeof io !== 'undefined' && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || '');
         if (!socket && allowSocket) {
             socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, {
                 transports: ['websocket', 'polling'],
@@ -14475,7 +14475,7 @@ function initApp() {
     }
 
     function initDeliveryAndKDSModule() {
-        const allowSocket = typeof io !== 'undefined' && !/\.(vercel\.app|workers\.dev)$/i.test(window.location.hostname || '');
+        const allowSocket = typeof io !== 'undefined' && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || '');
         if (!socket && allowSocket) {
             socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, {
                 transports: ['websocket', 'polling'],

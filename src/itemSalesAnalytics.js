@@ -692,7 +692,7 @@ function _initThisModule() {
     }
 
     // Sockets / Live integration: Listen for checkout completed
-    if (typeof io !== "undefined" && !/\.(vercel\.app|workers\.dev)$/i.test(window.location.hostname || "")) {
+    if (typeof io !== "undefined" && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "")) {
         const socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, { transports: ['websocket', 'polling'] }));
         socket.on("order_placed", () => {
             console.log("Real-time checkout detected, updating Item Sales Analytics...");

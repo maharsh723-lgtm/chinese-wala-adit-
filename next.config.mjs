@@ -33,16 +33,6 @@ const nextConfig = {
     }
     return config;
   },
-  outputFileTracingIncludes: {
-    '/api/**/*': [
-      './database.db',
-      './server.cjs',
-      './db.cjs',
-      './src/cryptoHelper.cjs',
-      './node_modules/pdf-parse/**/*',
-      './node_modules/pdfjs-dist/**/*',
-    ],
-  },
   async rewrites() {
     return {
       fallback: [

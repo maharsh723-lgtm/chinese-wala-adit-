@@ -1,14 +1,5 @@
 import { createRequire } from 'module';
 import path from 'path';
-import 'dotenv';
-import 'express';
-import 'compression';
-import 'multer';
-import 'pdfkit';
-import 'xlsx';
-import 'jsonwebtoken';
-import 'better-sqlite3';
-
 import { handleCloudflareApiRequest } from '../../lib/cfD1Api';
 
 let cachedServer = null;
