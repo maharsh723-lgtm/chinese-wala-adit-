@@ -746,16 +746,16 @@ function _initThisModule() {
                     <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:12px;">
                         <div style="font-weight:700; color:#c29f68; border-bottom:1px dashed var(--border); padding-bottom:6px;">Profile details</div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:4px;">Email Address</label>
+                            <label for="editGuestEmail" style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:4px;">Email Address</label>
                             <input type="text" id="editGuestEmail" value="${escapeHTML(guest.email)}" class="reports-filter-input" style="width:100%;">
                         </div>
                         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px;">
                             <div>
-                                <label style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:4px;">Birthday</label>
+                                <label for="editGuestDob" style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:4px;">Birthday</label>
                                 <input type="text" id="editGuestDob" value="${escapeHTML(guest.dob)}" class="reports-filter-input" placeholder="YYYY-MM-DD" style="width:100%;">
                             </div>
                             <div>
-                                <label style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:4px;">Anniversary</label>
+                                <label for="editGuestAnniv" style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:4px;">Anniversary</label>
                                 <input type="text" id="editGuestAnniv" value="${escapeHTML(guest.anniversary)}" class="reports-filter-input" placeholder="YYYY-MM-DD" style="width:100%;">
                             </div>
                         </div>
@@ -780,7 +780,7 @@ function _initThisModule() {
                         </div>
 
                         <div style="margin-top:8px;">
-                            <label style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:4px;">Custom Preparation Notes</label>
+                            <label for="editGuestNotes" style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:4px;">Custom Preparation Notes</label>
                             <textarea id="editGuestNotes" class="reports-filter-input" style="width:100%; height:60px; resize:none;">${escapeHTML(guest.notes)}</textarea>
                         </div>
 

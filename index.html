@@ -1435,7 +1435,7 @@
                                     </select>
                                 </div>
                                 <div class="saas-form-group">
-                                    <label class="saas-form-label">Photo Evidence Reference</label>
+                                    <label for="wasteImageFile" class="saas-form-label">Photo Evidence Reference</label>
                                     <div style="display: flex; gap: 12px; align-items: center;">
                                         <input type="file" id="wasteImageFile" accept="image/*" style="display: none;">
                                         <button type="button" class="saas-btn saas-btn-secondary" style="width: 100%; display:flex; justify-content:center; gap:8px; align-items: center;" onclick="document.getElementById('wasteImageFile').click()">
@@ -1532,7 +1532,7 @@
                     <div class="widget-card" style="margin-bottom: 24px;">
                         <div class="filter-row-flex" style="display:flex; flex-wrap:wrap; gap:16px; align-items:center;">
                             <div style="flex: 1; min-width: 200px;" id="reconOutletSelectWrapper">
-                                <label style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:6px; color:var(--text-secondary);">FILTER OUTLET</label>
+                                <label for="reconOutletSelect" style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:6px; color:var(--text-secondary);">FILTER OUTLET</label>
                                 <select class="saas-form-select" id="reconOutletSelect" style="width:100%;">
                                     <option value="ALL">All Outlets</option>
                                     <option value="ADIT CAMPUS">ADIT Campus</option>
@@ -1542,7 +1542,7 @@
                                 </select>
                             </div>
                             <div style="flex: 1; min-width: 200px;">
-                                <label style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:6px; color:var(--text-secondary);">DATE PRESET</label>
+                                <label for="reconDateSelect" style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:6px; color:var(--text-secondary);">DATE PRESET</label>
                                 <select class="saas-form-select" id="reconDateSelect" style="width:100%;">
                                     <option value="today">Today</option>
                                     <option value="yesterday">Yesterday</option>
@@ -1551,7 +1551,7 @@
                                 </select>
                             </div>
                             <div style="flex: 1.5; min-width: 250px;">
-                                <label style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:6px; color:var(--text-secondary);">SEARCH INGREDIENT</label>
+                                <label for="reconSearchInput" style="display:block; font-size:0.75rem; font-weight:700; margin-bottom:6px; color:var(--text-secondary);">SEARCH INGREDIENT</label>
                                 <div style="position:relative;">
                                     <input type="text" class="saas-input" id="reconSearchInput" placeholder="Search by name, category..." style="width:100%; padding-left:36px;">
                                     <i data-lucide="search" style="position:absolute; left:12px; top:50%; transform:translateY(-50%); width:16px; height:16px; color:var(--text-tertiary);"></i>
@@ -1633,11 +1633,11 @@
                                 <div class="widget-title">Apply for Leave</div>
                                 <form id="formCrewLeave">
                                     <div class="saas-form-group">
-                                        <label class="saas-form-label">Leave Date</label>
+                                        <label for="leaveRequestDate" class="saas-form-label">Leave Date</label>
                                         <input type="date" class="saas-form-input" required id="leaveRequestDate">
                                     </div>
                                     <div class="saas-form-group">
-                                        <label class="saas-form-label">Reason</label>
+                                        <label for="leaveRequestReason" class="saas-form-label">Reason</label>
                                         <input type="text" class="saas-form-input" placeholder="e.g. Medical emergency" required id="leaveRequestReason">
                                     </div>
                                     <button type="submit" class="saas-btn saas-btn-primary" style="width:100%;">Submit Request</button>
@@ -1766,7 +1766,7 @@
                                 <div class="widget-card">
                                     <div class="widget-title">Search Employee Punch History</div>
                                     <div class="saas-form-group">
-                                        <label class="saas-form-label">Select Employee</label>
+                                        <label for="historySearchEmployeeSelect" class="saas-form-label">Select Employee</label>
                                         <select class="saas-form-select" id="historySearchEmployeeSelect">
                                             <!-- JS populated -->
                                         </select>
@@ -2274,11 +2274,11 @@
                     <div class="recon-filter-bar">
                         <div class="recon-filter-left">
                             <div class="filter-input-group">
-                                <label>Date</label>
+                                <label for="reconFilterDatePicker">Date</label>
                                 <input type="date" id="reconFilterDatePicker" class="recon-form-input">
                             </div>
                             <div class="filter-input-group">
-                                <label>Month</label>
+                                <label for="reconFilterMonthSelect">Month</label>
                                 <select id="reconFilterMonthSelect" class="recon-form-select">
                                     <option value="all">All Months</option>
                                     <option value="2026-07" selected>July 2026</option>
@@ -2287,7 +2287,7 @@
                                 </select>
                             </div>
                             <div class="filter-input-group">
-                                <label>Outlet</label>
+                                <label for="reconFilterOutletSelect">Outlet</label>
                                 <select id="reconFilterOutletSelect" class="recon-form-select">
                                     <option value="all">All Outlets</option>
                                     <option value="ADIT CAMPUS">ADIT CAMPUS</option>
@@ -2297,13 +2297,13 @@
                                 </select>
                             </div>
                             <div class="filter-input-group">
-                                <label>Audited By</label>
+                                <label for="reconFilterEmployeeSelect">Audited By</label>
                                 <select id="reconFilterEmployeeSelect" class="recon-form-select">
                                     <option value="all">All Employees</option>
                                 </select>
                             </div>
                             <div class="filter-input-group search-box">
-                                <label>Search</label>
+                                <label for="reconSearchInput">Search</label>
                                 <div class="search-input-wrapper">
                                     <i data-lucide="search"></i>
                                     <input type="text" id="reconSearchInput" placeholder="Search audit note...">
@@ -2713,24 +2713,24 @@
                             </div>
                             <div class="form-row-grid" style="gap: 24px;">
                                 <div class="saas-form-group">
-                                    <label class="saas-form-label">Franchise Enterprise ID</label>
-                                    <input type="text" class="saas-form-input" value="BK-GLOBAL-INDIA-9840" disabled>
+                                    <label for="auto-index-franchise-enterprise-id" class="saas-form-label">Franchise Enterprise ID</label>
+                                    <input id="auto-index-franchise-enterprise-id" type="text" class="saas-form-input" value="BK-GLOBAL-INDIA-9840" disabled>
                                 </div>
                                 <div class="saas-form-group">
-                                    <label class="saas-form-label">Target Food Cost Percentage</label>
-                                    <input type="text" class="saas-form-input" value="29.0%">
+                                    <label for="auto-index-target-food-cost-percentage" class="saas-form-label">Target Food Cost Percentage</label>
+                                    <input id="auto-index-target-food-cost-percentage" type="text" class="saas-form-input" value="29.0%">
                                 </div>
                                 <div class="saas-form-group">
-                                    <label class="saas-form-label">Automatic Reorder Threshold</label>
-                                    <select class="saas-form-select">
+                                    <label for="auto-index-automatic-reorder-threshold" class="saas-form-label">Automatic Reorder Threshold</label>
+                                    <select id="auto-index-automatic-reorder-threshold" class="saas-form-select">
                                         <option value="15%">15% Minimum Stock</option>
                                         <option value="25%">25% Minimum Stock</option>
                                         <option value="35%">35% Minimum Stock</option>
                                     </select>
                                 </div>
                                 <div class="saas-form-group">
-                                    <label class="saas-form-label">Notification Defrost Temp Warning</label>
-                                    <input type="text" class="saas-form-input" value="-12°C">
+                                    <label for="auto-index-notification-defrost-temp-wa" class="saas-form-label">Notification Defrost Temp Warning</label>
+                                    <input id="auto-index-notification-defrost-temp-wa" type="text" class="saas-form-input" value="-12°C">
                                 </div>
                             </div>
                         </div>
@@ -2902,7 +2902,7 @@
                         </div>
                         <div class="screen-actions" style="display: flex; gap: 8px; align-items:center; flex-wrap:wrap;">
                             <div style="display:flex; align-items:center; gap:6px; background:var(--bg-card); padding:4px 8px; border:1px solid var(--border); border-radius:var(--radius-md);">
-                                <label style="font-weight:700; font-size:0.82rem; color:var(--text-secondary); margin:0;">View Date:</label>
+                                <label for="filterLiveSalesDate" style="font-weight:700; font-size:0.82rem; color:var(--text-secondary); margin:0;">View Date:</label>
                                 <input type="date" id="filterLiveSalesDate" class="saas-input" style="width:140px; padding:4px 8px; font-weight:600; font-size:0.85rem;">
                                 <button type="button" class="saas-btn" id="btnLiveSalesQuickToday" style="padding:4px 8px; font-size:0.75rem; background:var(--bg-hover);">Today</button>
                                 <button type="button" class="saas-btn" id="btnLiveSalesQuickYesterday" style="padding:4px 8px; font-size:0.75rem; background:var(--bg-hover);">Yesterday</button>
@@ -3233,11 +3233,11 @@
                             <h3 style="margin-bottom: 16px; font-weight:800;">Log New Expense</h3>
                             <form id="formAddDailyExpense" style="display:flex; flex-direction:column; gap:16px;">
                                 <div class="saas-form-group">
-                                    <label style="font-weight:700; margin-bottom:6px; display:block;">Date</label>
+                                    <label for="dailyExpenseDate" style="font-weight:700; margin-bottom:6px; display:block;">Date</label>
                                     <input type="date" id="dailyExpenseDate" class="saas-input" required>
                                 </div>
                                 <div class="saas-form-group">
-                                    <label style="font-weight:700; margin-bottom:6px; display:block;">Category</label>
+                                    <label for="dailyExpenseCategory" style="font-weight:700; margin-bottom:6px; display:block;">Category</label>
                                     <select id="dailyExpenseCategory" class="saas-select" required>
                                         <option value="AATA PURI">AATA PURI</option>
                                         <option value="Advance (SALARY A/c)">Advance (SALARY A/c)</option>
@@ -3272,11 +3272,11 @@
                                     </select>
                                 </div>
                                 <div class="saas-form-group">
-                                    <label style="font-weight:700; margin-bottom:6px; display:block;">Description / Note</label>
+                                    <label for="dailyExpenseDescription" style="font-weight:700; margin-bottom:6px; display:block;">Description / Note</label>
                                     <input type="text" id="dailyExpenseDescription" class="saas-input" placeholder="e.g. Milk from local vendor" required>
                                 </div>
                                 <div class="saas-form-group">
-                                    <label style="font-weight:700; margin-bottom:6px; display:block;">Payment Method</label>
+                                    <label for="dailyExpensePayment" style="font-weight:700; margin-bottom:6px; display:block;">Payment Method</label>
                                     <select id="dailyExpensePayment" class="saas-select" required>
                                         <option value="Cash">Cash (Drawer)</option>
                                         <option value="UPI">UPI / Online</option>
@@ -3284,7 +3284,7 @@
                                     </select>
                                 </div>
                                 <div class="saas-form-group">
-                                    <label style="font-weight:700; margin-bottom:6px; display:block;">Amount (₹)</label>
+                                    <label for="dailyExpenseAmount" style="font-weight:700; margin-bottom:6px; display:block;">Amount (₹)</label>
                                     <input type="number" id="dailyExpenseAmount" class="saas-input" min="1" step="0.01" required>
                                 </div>
                                 <button type="submit" class="saas-btn saas-btn-primary" style="margin-top:8px;">Add Expense</button>
@@ -3299,7 +3299,7 @@
                                     <span style="font-size:0.8rem; color:var(--text-tertiary);" id="dailyExpenseActiveDateLabel">Showing: Today</span>
                                 </div>
                                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                                    <label style="font-weight:700; font-size:0.85rem; color:var(--text-secondary);">View Date:</label>
+                                    <label for="filterExpenseDate" style="font-weight:700; font-size:0.85rem; color:var(--text-secondary);">View Date:</label>
                                     <input type="date" id="filterExpenseDate" class="saas-input" style="width:145px; padding:6px 10px; font-weight:600;">
                                     <button type="button" class="saas-btn" id="btnExpenseQuickToday" style="padding:6px 10px; font-size:0.8rem; background:var(--bg-hover);">Today</button>
                                     <button type="button" class="saas-btn" id="btnExpenseQuickYesterday" style="padding:6px 10px; font-size:0.8rem; background:var(--bg-hover);">Yesterday</button>
@@ -3521,22 +3521,22 @@
                         </div>
                         <form id="formAddCashEntry" style="display:flex; flex-direction:column; gap:16px; margin-top:16px;">
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Date</label>
+                                <label for="cashDate" style="font-weight: 700; display:block; margin-bottom:6px;">Date</label>
                                 <input type="date" id="cashDate" class="saas-input" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Voucher No</label>
+                                <label for="cashVoucherNo" style="font-weight: 700; display:block; margin-bottom:6px;">Voucher No</label>
                                 <input type="text" id="cashVoucherNo" class="saas-input" placeholder="e.g. V-001" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Transaction Type</label>
+                                <label for="cashType" style="font-weight: 700; display:block; margin-bottom:6px;">Transaction Type</label>
                                 <select id="cashType" class="saas-select" style="width:100%;">
                                     <option value="debit">Cash Inflow (Debit Cash)</option>
                                     <option value="credit">Cash Outflow (Credit Cash)</option>
                                 </select>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Offset Account (Contra)</label>
+                                <label for="cashOffsetAccount" style="font-weight: 700; display:block; margin-bottom:6px;">Offset Account (Contra)</label>
                                 <select id="cashOffsetAccount" class="saas-select" style="width:100%;">
                                     <option value="Sales">Sales Revenue</option>
                                     <option value="Cost of Goods Sold">Cost of Goods Sold</option>
@@ -3548,11 +3548,11 @@
                                 </select>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
+                                <label for="cashAmount" style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
                                 <input type="number" id="cashAmount" class="saas-input" min="1" step="0.01" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Description / Narration</label>
+                                <label for="cashDescription" style="font-weight: 700; display:block; margin-bottom:6px;">Description / Narration</label>
                                 <textarea id="cashDescription" class="saas-input" placeholder="Enter transaction description..." required style="width:100%; height:60px;"></textarea>
                             </div>
                             <div style="display:flex; justify-content:flex-end; gap:12px; margin-top:12px;">
@@ -3572,7 +3572,7 @@
                         </div>
                         <form id="formAddBankEntry" style="display:flex; flex-direction:column; gap:16px; margin-top:16px;">
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Bank Account</label>
+                                <label for="bankAccountInput" style="font-weight: 700; display:block; margin-bottom:6px;">Bank Account</label>
                                 <select id="bankAccountInput" class="saas-select" style="width:100%;">
                                     <option value="HDFC Bank">HDFC Bank</option>
                                     <option value="ICICI Bank">ICICI Bank</option>
@@ -3580,22 +3580,22 @@
                                 </select>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Date</label>
+                                <label for="bankDate" style="font-weight: 700; display:block; margin-bottom:6px;">Date</label>
                                 <input type="date" id="bankDate" class="saas-input" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Cheque/Ref No</label>
+                                <label for="bankChequeRef" style="font-weight: 700; display:block; margin-bottom:6px;">Cheque/Ref No</label>
                                 <input type="text" id="bankChequeRef" class="saas-input" placeholder="e.g. CHQ-998822" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Transaction Type</label>
+                                <label for="bankType" style="font-weight: 700; display:block; margin-bottom:6px;">Transaction Type</label>
                                 <select id="bankType" class="saas-select" style="width:100%;">
                                     <option value="debit">Bank Deposit (Debit Bank)</option>
                                     <option value="credit">Bank Withdrawal (Credit Bank)</option>
                                 </select>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Offset Account (Contra)</label>
+                                <label for="bankOffsetAccount" style="font-weight: 700; display:block; margin-bottom:6px;">Offset Account (Contra)</label>
                                 <select id="bankOffsetAccount" class="saas-select" style="width:100%;">
                                     <option value="Sales">Sales Revenue</option>
                                     <option value="Cost of Goods Sold">Cost of Goods Sold</option>
@@ -3608,11 +3608,11 @@
                                 </select>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
+                                <label for="bankAmount" style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
                                 <input type="number" id="bankAmount" class="saas-input" min="1" step="0.01" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Description / Narration</label>
+                                <label for="bankDescription" style="font-weight: 700; display:block; margin-bottom:6px;">Description / Narration</label>
                                 <textarea id="bankDescription" class="saas-input" placeholder="Enter cheque reference details..." required style="width:100%; height:60px;"></textarea>
                             </div>
                             <div style="display:flex; justify-content:flex-end; gap:12px; margin-top:12px;">
@@ -3633,16 +3633,16 @@
                         <form id="formAddJournalEntry" style="display:flex; flex-direction:column; gap:16px; margin-top:16px;">
                             <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
                                 <div class="saas-form-group">
-                                    <label style="font-weight: 700; display:block; margin-bottom:6px;">Journal Date</label>
+                                    <label for="journalDate" style="font-weight: 700; display:block; margin-bottom:6px;">Journal Date</label>
                                     <input type="date" id="journalDate" class="saas-input" required style="width:100%;">
                                 </div>
                                 <div class="saas-form-group">
-                                    <label style="font-weight: 700; display:block; margin-bottom:6px;">Voucher No</label>
+                                    <label for="journalVoucher" style="font-weight: 700; display:block; margin-bottom:6px;">Voucher No</label>
                                     <input type="text" id="journalVoucher" class="saas-input" placeholder="e.g. JV-101" required style="width:100%;">
                                 </div>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Narration</label>
+                                <label for="journalNarration" style="font-weight: 700; display:block; margin-bottom:6px;">Narration</label>
                                 <input type="text" id="journalNarration" class="saas-input" placeholder="Describe the adjustment..." required style="width:100%;">
                             </div>
 
@@ -3712,11 +3712,11 @@
                         </div>
                         <form id="formAddPLAdjustment" style="display:flex; flex-direction:column; gap:16px; margin-top:16px;">
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Adjustment Date</label>
+                                <label for="plAdjDate" style="font-weight: 700; display:block; margin-bottom:6px;">Adjustment Date</label>
                                 <input type="date" id="plAdjDate" class="saas-input" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Type</label>
+                                <label for="plAdjType" style="font-weight: 700; display:block; margin-bottom:6px;">Type</label>
                                 <select id="plAdjType" class="saas-select" style="width:100%;">
                                     <option value="Revenue">Revenues (Addition to Sales)</option>
                                     <option value="COGS">Cost of Goods Sold (Inventory Adjustments)</option>
@@ -3724,11 +3724,11 @@
                                 </select>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Description / Row Label</label>
+                                <label for="plAdjLabel" style="font-weight: 700; display:block; margin-bottom:6px;">Description / Row Label</label>
                                 <input type="text" id="plAdjLabel" class="saas-input" placeholder="e.g. Swiggy Commission Adjustments" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
+                                <label for="plAdjAmount" style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
                                 <input type="number" id="plAdjAmount" class="saas-input" min="1" step="0.01" required style="width:100%;">
                             </div>
                             <div style="display:flex; justify-content:flex-end; gap:12px; margin-top:12px;">
@@ -3748,19 +3748,19 @@
                         </div>
                         <form id="formAddInvoice" style="display:flex; flex-direction:column; gap:16px; margin-top:16px;">
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Party / Corporate Name</label>
+                                <label for="arPartyName" style="font-weight: 700; display:block; margin-bottom:6px;">Party / Corporate Name</label>
                                 <input type="text" id="arPartyName" class="saas-input" placeholder="e.g. Swiggy Corporate office" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Invoice Ref / No</label>
+                                <label for="arInvoiceRef" style="font-weight: 700; display:block; margin-bottom:6px;">Invoice Ref / No</label>
                                 <input type="text" id="arInvoiceRef" class="saas-input" placeholder="e.g. INV/26/88" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
+                                <label for="arAmount" style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
                                 <input type="number" id="arAmount" class="saas-input" min="1" step="0.01" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Due Date</label>
+                                <label for="arDueDate" style="font-weight: 700; display:block; margin-bottom:6px;">Due Date</label>
                                 <input type="date" id="arDueDate" class="saas-input" required style="width:100%;">
                             </div>
                             <div style="display:flex; justify-content:flex-end; gap:12px; margin-top:12px;">
@@ -3780,19 +3780,19 @@
                         </div>
                         <form id="formAddBill" style="display:flex; flex-direction:column; gap:16px; margin-top:16px;">
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Vendor Name</label>
+                                <label for="apVendorName" style="font-weight: 700; display:block; margin-bottom:6px;">Vendor Name</label>
                                 <input type="text" id="apVendorName" class="saas-input" placeholder="e.g. Laxmi Dairy Farms" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Bill Ref / Invoice No</label>
+                                <label for="apBillRef" style="font-weight: 700; display:block; margin-bottom:6px;">Bill Ref / Invoice No</label>
                                 <input type="text" id="apBillRef" class="saas-input" placeholder="e.g. BILL-4419" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
+                                <label for="apAmount" style="font-weight: 700; display:block; margin-bottom:6px;">Amount (₹)</label>
                                 <input type="number" id="apAmount" class="saas-input" min="1" step="0.01" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Due Date</label>
+                                <label for="apDueDate" style="font-weight: 700; display:block; margin-bottom:6px;">Due Date</label>
                                 <input type="date" id="apDueDate" class="saas-input" required style="width:100%;">
                             </div>
                             <div style="display:flex; justify-content:flex-end; gap:12px; margin-top:12px;">
@@ -3814,15 +3814,15 @@
                             <input type="hidden" id="rpType"> <!-- 'AR' or 'AP' -->
                             <input type="hidden" id="rpItemId">
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;" id="rpPartyLabel">Party Name: --</label>
+                                <div style="font-weight: 700; display:block; margin-bottom:6px;" id="rpPartyLabel">Party Name: --</div>
                                 <div style="font-size:0.85rem; color:var(--text-secondary);"><span style="font-weight:700;">Outstanding Balance:</span> <span id="rpOutstandingDisplay">₹0.00</span></div>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Payment Date</label>
+                                <label for="rpDate" style="font-weight: 700; display:block; margin-bottom:6px;">Payment Date</label>
                                 <input type="date" id="rpDate" class="saas-input" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Payment Mode (Account affected)</label>
+                                <label for="rpPaymentAccount" style="font-weight: 700; display:block; margin-bottom:6px;">Payment Mode (Account affected)</label>
                                 <select id="rpPaymentAccount" class="saas-select" style="width:100%;">
                                     <option value="Cash">Cash Ledger</option>
                                     <option value="HDFC Bank">HDFC Bank</option>
@@ -3831,7 +3831,7 @@
                                 </select>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Payment Amount (₹)</label>
+                                <label for="rpAmount" style="font-weight: 700; display:block; margin-bottom:6px;">Payment Amount (₹)</label>
                                 <input type="number" id="rpAmount" class="saas-input" min="1" step="0.01" required style="width:100%;">
                             </div>
                             <div style="display:flex; justify-content:flex-end; gap:12px; margin-top:12px;">
@@ -3917,31 +3917,31 @@
                         </div>
                         <form id="formNewSalesReturn" style="display:flex; flex-direction:column; gap:16px;">
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Select Original Order</label>
+                                <label for="returnOrderSelect" style="font-weight: 700; display:block; margin-bottom:6px;">Select Original Order</label>
                                 <select id="returnOrderSelect" class="saas-select" required style="width:100%;">
                                     <option value="" disabled selected>-- Select Order --</option>
                                 </select>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Select Items to Return</label>
+                                <div style="font-weight: 700; display:block; margin-bottom:6px;">Select Items to Return</div>
                                 <div id="returnItemsContainer" style="border: 1px solid var(--border); padding: 12px; border-radius: 6px; max-height:150px; overflow-y:auto; display:flex; flex-direction:column; gap:8px;">
                                     <span style="color:var(--text-tertiary); font-size:0.85rem;">Select an order first...</span>
                                 </div>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Reason for Return</label>
+                                <label for="returnReason" style="font-weight: 700; display:block; margin-bottom:6px;">Reason for Return</label>
                                 <input type="text" id="returnReason" class="saas-input" placeholder="e.g. Quality issue, wrong item delivered" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Refund Amount (₹)</label>
+                                <label for="returnRefundAmount" style="font-weight: 700; display:block; margin-bottom:6px;">Refund Amount (₹)</label>
                                 <input type="number" id="returnRefundAmount" class="saas-input" min="0" step="0.01" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Refunded By (Staff Name)</label>
+                                <label for="returnRefundedBy" style="font-weight: 700; display:block; margin-bottom:6px;">Refunded By (Staff Name)</label>
                                 <input type="text" id="returnRefundedBy" class="saas-input" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Status</label>
+                                <label for="returnStatus" style="font-weight: 700; display:block; margin-bottom:6px;">Status</label>
                                 <select id="returnStatus" class="saas-select" required style="width:100%;">
                                     <option value="Refunded">Refunded</option>
                                     <option value="Approved">Approved</option>
@@ -4027,11 +4027,11 @@
                         </div>
                         <form id="formNewPaymentRecon" style="display:flex; flex-direction:column; gap:16px;">
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Date</label>
+                                <label for="reconDate" style="font-weight: 700; display:block; margin-bottom:6px;">Date</label>
                                 <input type="date" id="reconDate" class="saas-input" required style="width:100%;">
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Payment Mode / Account Type</label>
+                                <label for="reconMode" style="font-weight: 700; display:block; margin-bottom:6px;">Payment Mode / Account Type</label>
                                 <select id="reconMode" class="saas-select" required style="width:100%;">
                                     <option value="Cash">Cash Collection</option>
                                     <option value="Card">Credit/Debit Card Settlement</option>
@@ -4041,7 +4041,7 @@
                                 </select>
                             </div>
                             <div class="saas-form-group">
-                                <label style="font-weight: 700; display:block; margin-bottom:6px;">Actual Amount Received (₹)</label>
+                                <label for="reconActualAmount" style="font-weight: 700; display:block; margin-bottom:6px;">Actual Amount Received (₹)</label>
                                 <input type="number" id="reconActualAmount" class="saas-input" min="0" step="0.01" required placeholder="Enter final physical/bank credit cash" style="width:100%;">
                             </div>
                             <div style="display:flex; justify-content:flex-end; gap:12px; margin-top:12px;">
@@ -4431,7 +4431,7 @@
                             </div>
                             <div>
                                 <div class="saas-form-group" style="margin-bottom:12px;">
-                                    <label style="font-size:0.8rem; font-weight:700;">Select Date</label>
+                                    <label for="hubDailyCashDate" style="font-size:0.8rem; font-weight:700;">Select Date</label>
                                     <input type="date" id="hubDailyCashDate" class="saas-input" style="width:100%;">
                                 </div>
                                 <div style="display:flex; gap:10px;">
@@ -4451,7 +4451,7 @@
                             </div>
                             <div>
                                 <div class="saas-form-group" style="margin-bottom:12px;">
-                                    <label style="font-size:0.8rem; font-weight:700;">Select Month</label>
+                                    <label for="hubMonthlyPlPeriod" style="font-size:0.8rem; font-weight:700;">Select Month</label>
                                     <input type="month" id="hubMonthlyPlPeriod" class="saas-input" style="width:100%;">
                                 </div>
                                 <div style="display:flex; gap:10px;">
@@ -4472,11 +4472,11 @@
                             <div>
                                 <div style="display:flex; gap:10px; margin-bottom:12px;">
                                     <div style="flex:1;">
-                                        <label style="font-size:0.8rem; font-weight:700;">Start Date</label>
+                                        <label for="hubBranchPlStart" style="font-size:0.8rem; font-weight:700;">Start Date</label>
                                         <input type="date" id="hubBranchPlStart" class="saas-input" style="width:100%;">
                                     </div>
                                     <div style="flex:1;">
-                                        <label style="font-size:0.8rem; font-weight:700;">End Date</label>
+                                        <label for="hubBranchPlEnd" style="font-size:0.8rem; font-weight:700;">End Date</label>
                                         <input type="date" id="hubBranchPlEnd" class="saas-input" style="width:100%;">
                                     </div>
                                 </div>
@@ -4498,11 +4498,11 @@
                             <div>
                                 <div style="display:flex; gap:10px; margin-bottom:12px;">
                                     <div style="flex:1;">
-                                        <label style="font-size:0.8rem; font-weight:700;">Start Date</label>
+                                        <label for="hubConsolidatedStart" style="font-size:0.8rem; font-weight:700;">Start Date</label>
                                         <input type="date" id="hubConsolidatedStart" class="saas-input" style="width:100%;">
                                     </div>
                                     <div style="flex:1;">
-                                        <label style="font-size:0.8rem; font-weight:700;">End Date</label>
+                                        <label for="hubConsolidatedEnd" style="font-size:0.8rem; font-weight:700;">End Date</label>
                                         <input type="date" id="hubConsolidatedEnd" class="saas-input" style="width:100%;">
                                     </div>
                                 </div>
@@ -4734,14 +4734,14 @@
                         <div class="widget-card">
                             <h3 style="margin-bottom: 16px; font-weight:800;">Scanner Settings</h3>
                             <div class="saas-form-group" style="margin-bottom:12px;">
-                                <label style="font-size:0.8rem; font-weight:700;">Select Target Dataset</label>
+                                <label for="duplicateDatasetSelect" style="font-size:0.8rem; font-weight:700;">Select Target Dataset</label>
                                 <select id="duplicateDatasetSelect" class="saas-select" style="width:100%;">
                                     <option value="inventory">Inventory Raw Items</option>
                                     <option value="vendors">Accounts Payable Vendors</option>
                                 </select>
                             </div>
                             <div class="saas-form-group" style="margin-bottom:20px;">
-                                <label style="font-size:0.8rem; font-weight:700;">Scan Rules Mode</label>
+                                <label for="duplicateScanRules" style="font-size:0.8rem; font-weight:700;">Scan Rules Mode</label>
                                 <select id="duplicateScanRules" class="saas-select" style="width:100%;">
                                     <option value="exact">Exact Matches (Case-Insensitive)</option>
                                     <option value="fuzzy">Fuzzy Matches (Levenshtein Distance)</option>
@@ -4773,20 +4773,20 @@
                                 Configuration Settings <span class="pill-badge pill-badge-warning" style="font-size:0.65rem; padding:2px 6px;">Demo Mode</span>
                             </h3>
                             <div class="saas-form-group" style="margin-bottom:12px;">
-                                <label style="font-size:0.8rem; font-weight:700;">Backup Frequency</label>
-                                <select class="saas-select" style="width:100%;">
+                                <label for="auto-index-backup-frequency" style="font-size:0.8rem; font-weight:700;">Backup Frequency</label>
+                                <select id="auto-index-backup-frequency" class="saas-select" style="width:100%;">
                                     <option value="daily">Daily Schedule</option>
                                     <option value="weekly">Weekly Schedule</option>
                                     <option value="monthly">Monthly Schedule</option>
                                 </select>
                             </div>
                             <div class="saas-form-group" style="margin-bottom:12px;">
-                                <label style="font-size:0.8rem; font-weight:700;">Backup Time</label>
-                                <input type="time" class="saas-input" value="03:00" style="width:100%;">
+                                <label for="auto-index-backup-time" style="font-size:0.8rem; font-weight:700;">Backup Time</label>
+                                <input id="auto-index-backup-time" type="time" class="saas-input" value="03:00" style="width:100%;">
                             </div>
                             <div class="saas-form-group" style="margin-bottom:20px;">
-                                <label style="font-size:0.8rem; font-weight:700;">Retention Policy (Backups)</label>
-                                <select class="saas-select" style="width:100%;">
+                                <label for="auto-index-retention-policy-backups" style="font-size:0.8rem; font-weight:700;">Retention Policy (Backups)</label>
+                                <select id="auto-index-retention-policy-backups" class="saas-select" style="width:100%;">
                                     <option value="10">Keep Last 10 Backups</option>
                                     <option value="30">Keep Last 30 Backups</option>
                                     <option value="all">Keep All Backups</option>
@@ -4835,7 +4835,7 @@
                                 Schedule New Report <span class="pill-badge pill-badge-warning" style="font-size:0.65rem; padding:2px 6px;">Demo Mode</span>
                             </h3>
                             <div class="saas-form-group" style="margin-bottom:12px;">
-                                <label style="font-size:0.8rem; font-weight:700;">Report Type</label>
+                                <label for="schedReportSelect" style="font-size:0.8rem; font-weight:700;">Report Type</label>
                                 <select id="schedReportSelect" class="saas-select" style="width:100%;">
                                     <option value="pl">Monthly P&L Report</option>
                                     <option value="gst">GST Summary Ledger</option>
@@ -4843,7 +4843,7 @@
                                 </select>
                             </div>
                             <div class="saas-form-group" style="margin-bottom:12px;">
-                                <label style="font-size:0.8rem; font-weight:700;">Run Frequency</label>
+                                <label for="schedFreqSelect" style="font-size:0.8rem; font-weight:700;">Run Frequency</label>
                                 <select id="schedFreqSelect" class="saas-select" style="width:100%;">
                                     <option value="daily">Every Day</option>
                                     <option value="weekly">Every Week (Monday)</option>
@@ -4851,11 +4851,11 @@
                                 </select>
                             </div>
                             <div class="saas-form-group" style="margin-bottom:12px;">
-                                <label style="font-size:0.8rem; font-weight:700;">Recipient Emails</label>
+                                <label for="schedRecipientInput" style="font-size:0.8rem; font-weight:700;">Recipient Emails</label>
                                 <input type="email" id="schedRecipientInput" class="saas-input" placeholder="owner@franchise.in" style="width:100%;">
                             </div>
                             <div class="saas-form-group" style="margin-bottom:20px;">
-                                <label style="font-size:0.8rem; font-weight:700;">Delivery Format</label>
+                                <label for="schedFormatSelect" style="font-size:0.8rem; font-weight:700;">Delivery Format</label>
                                 <select id="schedFormatSelect" class="saas-select" style="width:100%;">
                                     <option value="xlsx">Excel File (.xlsx)</option>
                                     <option value="pdf">PDF Statement (.pdf)</option>
@@ -5436,7 +5436,7 @@
                                     <!-- Populated dynamically by JS -->
                                 </div>
                                 <div class="table-fallback-row">
-                                    <label class="details-label">Select Table:</label>
+                                    <label for="posTableSelect" class="details-label">Select Table:</label>
                                     <select class="pos-select-new" id="posTableSelect">
                                         <!-- Dynamically loaded tables -->
                                     </select>
@@ -5445,7 +5445,7 @@
 
                             <!-- Delivery details (displayed only when Delivery is active) -->
                             <div id="deliveryDetails" class="checkout-card-new service-details-card-new delivery-details-new" style="display: none;">
-                                <label class="details-label">Delivery Address</label>
+                                <label for="posDeliveryAddress" class="details-label">Delivery Address</label>
                                 <textarea id="posDeliveryAddress" placeholder="Customer phone, gate code, street address details..." class="pos-textarea-new" style="height: 50px; font-size: 0.72rem; padding: 6px 8px; border-radius: 8px; border: 1px solid rgba(46, 35, 31, 0.12); resize: none; font-family: inherit;"></textarea>
                             </div>
 
@@ -5806,11 +5806,11 @@
             </div>
             <form id="formCreateSop">
                 <div class="saas-form-group">
-                    <label class="saas-form-label">SOP Standard Title</label>
+                    <label for="sopTitleInput" class="saas-form-label">SOP Standard Title</label>
                     <input type="text" class="saas-form-input" placeholder="e.g. Broiler Temperature Verification" required id="sopTitleInput">
                 </div>
                 <div class="saas-form-group">
-                    <label class="saas-form-label">Department</label>
+                    <label for="sopDeptInput" class="saas-form-label">Department</label>
                     <select class="saas-form-select" id="sopDeptInput">
                         <option value="Kitchen Crew">Kitchen Crew</option>
                         <option value="Service Team">Service Team</option>
@@ -5819,7 +5819,7 @@
                 </div>
                 <div class="form-row-grid" style="gap:16px;">
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Priority</label>
+                        <label for="sopPriorityInput" class="saas-form-label">Priority</label>
                         <select class="saas-form-select" id="sopPriorityInput">
                             <option value="High">High</option>
                             <option value="Medium">Medium</option>
@@ -5827,7 +5827,7 @@
                         </select>
                     </div>
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Frequency</label>
+                        <label for="sopFreqInput" class="saas-form-label">Frequency</label>
                         <select class="saas-form-select" id="sopFreqInput">
                             <option value="daily">Daily</option>
                             <option value="weekly">Weekly</option>
@@ -5836,12 +5836,12 @@
                     </div>
                 </div>
                 <div class="saas-form-group">
-                    <label class="saas-form-label">Instructions Text</label>
+                    <label for="sopInstructionsInput" class="saas-form-label">Instructions Text</label>
                     <input type="text" class="saas-form-input" placeholder="e.g. Broiler gas dial at 4..." required id="sopInstructionsInput">
                 </div>
                 <div class="saas-form-group">
-                    <label class="saas-form-label">Photo Reference Link</label>
-                    <input type="text" class="saas-form-input" value="https://bkops.in/ref-3920.jpg" disabled>
+                    <label for="auto-index-photo-reference-link" class="saas-form-label">Photo Reference Link</label>
+                    <input id="auto-index-photo-reference-link" type="text" class="saas-form-input" value="https://bkops.in/ref-3920.jpg" disabled>
                 </div>
                 <button type="submit" class="saas-btn saas-btn-primary" style="width: 100%; margin-top: 12px;">Create SOP</button>
             </form>
@@ -5887,7 +5887,7 @@
                     </div>
                     
                     <div style="margin-bottom: 12px;">
-                        <label style="display:block; font-size:0.75rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; margin-bottom:6px;">Payment Method</label>
+                        <label for="cartPaymentMethod" style="display:block; font-size:0.75rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; margin-bottom:6px;">Payment Method</label>
                         <select id="cartPaymentMethod" style="width:100%; padding:10px 14px; box-sizing:border-box;">
                             <option value="UPI">UPI Instant (Dynamic QR)</option>
                             <option value="Bank Transfer">Bank NEFT/IMPS Transfer</option>
@@ -5897,12 +5897,12 @@
                     </div>
                     
                     <div style="margin-bottom: 12px;">
-                        <label style="display:block; font-size:0.75rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; margin-bottom:6px;">Expected Delivery Date</label>
+                        <label for="cartDeliveryDate" style="display:block; font-size:0.75rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; margin-bottom:6px;">Expected Delivery Date</label>
                         <input type="date" id="cartDeliveryDate" style="width:100%; padding:10px 14px; box-sizing:border-box;">
                     </div>
 
                     <div style="margin-bottom: 16px;">
-                        <label style="display:block; font-size:0.75rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; margin-bottom:6px;">Requisition Notes</label>
+                        <label for="cartNotes" style="display:block; font-size:0.75rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; margin-bottom:6px;">Requisition Notes</label>
                         <textarea id="cartNotes" placeholder="e.g. Please supply fresh stock only..." rows="2" style="width:100%; padding:10px 14px; resize:none; box-sizing:border-box;"></textarea>
                     </div>
 
@@ -6058,12 +6058,12 @@
             </div>
             <form id="formAddInventory">
                 <div class="saas-form-group">
-                    <label class="saas-form-label">Item Name</label>
+                    <label for="invItemLabel" class="saas-form-label">Item Name</label>
                     <input type="text" class="saas-form-input" placeholder="e.g. Paneer Blocks" required id="invItemLabel">
                 </div>
                 <div class="form-row-grid" style="gap:16px;">
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Category</label>
+                        <label for="invCategorySelect" class="saas-form-label">Category</label>
                         <select class="saas-form-select" id="invCategorySelect">
                             <option value="Fried Items (Prep)">Fried Items (Prep)</option>
                             <option value="Dairy">Dairy</option>
@@ -6081,7 +6081,7 @@
                         </select>
                     </div>
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Indian Unit</label>
+                        <label for="invUnitSelect" class="saas-form-label">Indian Unit</label>
                         <select class="saas-form-select" id="invUnitSelect">
                             <option value="Piece">Piece</option>
                             <option value="Kg">Kg</option>
@@ -6096,21 +6096,21 @@
                 </div>
                 <div class="form-row-grid" style="gap:16px;">
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Current Quantity</label>
+                        <label for="invStartingStock" class="saas-form-label">Current Quantity</label>
                         <input type="number" class="saas-form-input" placeholder="e.g. 50" required id="invStartingStock">
                     </div>
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Minimum Level</label>
+                        <label for="invReorderLevel" class="saas-form-label">Minimum Level</label>
                         <input type="number" class="saas-form-input" placeholder="e.g. 15" required id="invReorderLevel">
                     </div>
                 </div>
                 <div class="form-row-grid" style="gap:16px;">
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Unit Cost (₹)</label>
+                        <label for="invUnitCost" class="saas-form-label">Unit Cost (₹)</label>
                         <input type="number" step="0.01" class="saas-form-input" placeholder="e.g. 15.50" required id="invUnitCost">
                     </div>
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Expiry Date</label>
+                        <label for="invExpiryDate" class="saas-form-label">Expiry Date</label>
                         <input type="date" class="saas-form-input" required id="invExpiryDate">
                     </div>
                 </div>
@@ -6139,7 +6139,7 @@
 
                 <div class="form-row-grid" style="gap:16px;">
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Current Stock</label>
+                        <label for="editInvStock" class="saas-form-label">Current Stock</label>
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <button type="button" class="saas-btn saas-btn-secondary" style="padding: 8px 12px; font-weight: 800;" onclick="adjustEditStock(-1)">-</button>
                             <input type="number" class="saas-form-input" style="text-align: center; flex: 1;" required id="editInvStock">
@@ -6147,7 +6147,7 @@
                         </div>
                     </div>
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Minimum Level (Reorder)</label>
+                        <label for="editInvReorder" class="saas-form-label">Minimum Level (Reorder)</label>
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <button type="button" class="saas-btn saas-btn-secondary" style="padding: 8px 12px; font-weight: 800;" onclick="adjustEditReorder(-1)">-</button>
                             <input type="number" class="saas-form-input" style="text-align: center; flex: 1;" required id="editInvReorder">
@@ -6157,11 +6157,11 @@
                 </div>
                 <div class="form-row-grid" style="gap:16px;">
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Unit Cost (₹)</label>
+                        <label for="editInvUnitCost" class="saas-form-label">Unit Cost (₹)</label>
                         <input type="number" step="0.01" class="saas-form-input" placeholder="e.g. 15.50" required id="editInvUnitCost">
                     </div>
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Expiry Date</label>
+                        <label for="editInvExpiryDate" class="saas-form-label">Expiry Date</label>
                         <input type="date" class="saas-form-input" required id="editInvExpiryDate">
                     </div>
                 </div>
@@ -6300,22 +6300,22 @@
             </div>
             <form id="formAddEmployee" style="margin-top: 16px; display: flex; flex-direction: column; gap: 14px;">
                 <div>
-                    <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Full Name</label>
+                    <label for="empNameInput" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Full Name</label>
                     <input type="text" class="pos-input" placeholder="e.g. Ramesh Kumar" required id="empNameInput" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px 12px; outline: none; font-weight: 600;">
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Mobile Number</label>
+                        <label for="empMobileInput" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Mobile Number</label>
                         <input type="tel" class="pos-input" placeholder="e.g. 9876543210" pattern="[0-9]{10}" required id="empMobileInput" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px 12px; outline: none; font-weight: 600;">
                     </div>
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Monthly Salary (₹)</label>
+                        <label for="empSalaryInput" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Monthly Salary (₹)</label>
                         <input type="number" class="pos-input" placeholder="e.g. 25000" required id="empSalaryInput" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px 12px; outline: none; font-weight: 600;">
                     </div>
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Designation</label>
+                        <label for="empRoleSelect" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Designation</label>
                         <select id="empRoleSelect" style="width:100%; box-sizing: border-box; background: rgba(21, 19, 18, 0.95); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px; outline: none; font-weight: 600;">
                             <option value="Crew Member" style="background:#151312; color:#fff;">Crew Member</option>
                             <option value="Kitchen Staff" style="background:#151312; color:#fff;">Kitchen Staff</option>
@@ -6326,7 +6326,7 @@
                         </select>
                     </div>
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Store Assignment</label>
+                        <label for="empStoreSelect" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Store Assignment</label>
                         <select id="empStoreSelect" style="width:100%; box-sizing: border-box; background: rgba(21, 19, 18, 0.95); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px; outline: none; font-weight: 600;">
                             <option value="ADIT CAMPUS" style="background:#151312; color:#fff;">ADIT Campus</option>
                             
@@ -6351,30 +6351,30 @@
             </div>
             <form id="formManualAttendance" style="margin-top: 16px; display: flex; flex-direction: column; gap: 14px;">
                 <div>
-                    <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Employee Name or ID</label>
+                    <label for="manualAttendanceEmpInput" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Employee Name or ID</label>
                     <input type="text" id="manualAttendanceEmpInput" required placeholder="e.g. EMP104" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px 12px; outline: none; font-weight: 600;">
                 </div>
                 <div>
-                    <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Date</label>
+                    <label for="manualAttendanceDate" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Date</label>
                     <input type="date" class="pos-input" id="manualAttendanceDate" required style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px 12px; outline: none; font-weight: 600;">
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Punch In Time</label>
+                        <label for="manualAttendanceInTime" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Punch In Time</label>
                         <input type="time" class="pos-input" id="manualAttendanceInTime" required value="09:00" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px 12px; outline: none; font-weight: 600;">
                     </div>
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Punch Out Time</label>
+                        <label for="manualAttendanceOutTime" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Punch Out Time</label>
                         <input type="time" class="pos-input" id="manualAttendanceOutTime" required value="17:00" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px 12px; outline: none; font-weight: 600;">
                     </div>
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Shift Pay / Salary (₹)</label>
+                        <label for="manualAttendanceSalary" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Shift Pay / Salary (₹)</label>
                         <input type="number" id="manualAttendanceSalary" required placeholder="e.g. 800" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px 12px; outline: none; font-weight: 600;">
                     </div>
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Status</label>
+                        <label for="manualAttendanceStatus" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:6px; color: #c29f68;">Status</label>
                         <select id="manualAttendanceStatus" style="width:100%; box-sizing: border-box; background: rgba(21, 19, 18, 0.95); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 10px; outline: none; font-weight: 600;">
                             <option value="Normal" style="background:#151312; color:#fff;">Normal Shift</option>
                             <option value="Late" style="background:#151312; color:#fff;">Late Entry</option>
@@ -6399,11 +6399,11 @@
             <form id="formEditDailyExpense" style="display: flex; flex-direction: column; gap: 14px;">
                 <input type="hidden" id="editExpenseId">
                 <div class="saas-form-group">
-                    <label style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Date</label>
+                    <label for="editExpenseDate" style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Date</label>
                     <input type="date" id="editExpenseDate" class="saas-input" required>
                 </div>
                 <div class="saas-form-group">
-                    <label style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Category</label>
+                    <label for="editExpenseCategory" style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Category</label>
                     <select id="editExpenseCategory" class="saas-select" required>
                         <option value="AATA PURI">AATA PURI</option>
                         <option value="Advance (SALARY A/c)">Advance (SALARY A/c)</option>
@@ -6438,11 +6438,11 @@
                     </select>
                 </div>
                 <div class="saas-form-group">
-                    <label style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Description / Note</label>
+                    <label for="editExpenseDescription" style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Description / Note</label>
                     <input type="text" id="editExpenseDescription" class="saas-input" required>
                 </div>
                 <div class="saas-form-group">
-                    <label style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Payment Method</label>
+                    <label for="editExpensePayment" style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Payment Method</label>
                     <select id="editExpensePayment" class="saas-select" required>
                         <option value="Cash">Cash (Drawer)</option>
                         <option value="UPI">UPI / Online</option>
@@ -6450,7 +6450,7 @@
                     </select>
                 </div>
                 <div class="saas-form-group">
-                    <label style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Amount (₹)</label>
+                    <label for="editExpenseAmount" style="font-weight:700; font-size:0.85rem; margin-bottom:4px; display:block;">Amount (₹)</label>
                     <input type="number" id="editExpenseAmount" class="saas-input" min="1" step="0.01" required>
                 </div>
                 <div style="display:flex; gap:10px; margin-top:8px;">
@@ -6472,30 +6472,30 @@
             </div>
             <form id="formCreateRecipe">
                 <div class="saas-form-group">
-                    <label class="saas-form-label">Recipe Name</label>
+                    <label for="recipeNameInput" class="saas-form-label">Recipe Name</label>
                     <input type="text" class="saas-form-input" placeholder="e.g. Whopper Veg Burger" required id="recipeNameInput">
                 </div>
                 <div class="saas-form-group">
-                    <label class="saas-form-label">Portion Size Description</label>
+                    <label for="recipePortionInput" class="saas-form-label">Portion Size Description</label>
                     <input type="text" class="saas-form-input" placeholder="e.g. Standard size portion" required id="recipePortionInput" value="Standard size portion">
                 </div>
                 <div class="form-row-grid" style="gap:16px;">
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Suggested Retail Price (₹)</label>
+                        <label for="recipeRetailPriceInput" class="saas-form-label">Suggested Retail Price (₹)</label>
                         <input type="number" step="0.01" class="saas-form-input" placeholder="e.g. 149.00" required id="recipeRetailPriceInput">
                     </div>
                     <div class="saas-form-group">
-                        <label class="saas-form-label">Raw Cost Price (₹)</label>
+                        <label for="recipeRawCostInput" class="saas-form-label">Raw Cost Price (₹)</label>
                         <input type="number" step="0.01" class="saas-form-input" placeholder="Calculated from ingredients" required id="recipeRawCostInput" readonly>
                     </div>
                 </div>
 
                 <!-- Dynamic Ingredients Section -->
                 <div class="saas-form-group">
-                    <label class="saas-form-label" style="display: flex; justify-content: space-between; align-items: center;">
+                    <div class="saas-form-label" style="display: flex; justify-content: space-between; align-items: center;">
                         <span>Ingredients Portioning</span>
                         <button type="button" class="saas-btn saas-btn-secondary" style="padding: 4px 8px; font-size: 0.75rem;" onclick="addRecipeIngredientRow()">+ Add Ingredient</button>
-                    </label>
+                    </div>
                     <div id="recipeIngredientsContainer" style="margin-top: 8px; max-height: 180px; overflow-y: auto; padding-right: 4px;">
                         <!-- Rows will be added dynamically -->
                     </div>
@@ -6575,17 +6575,17 @@
             </div>
             <form id="formRecordProductSales">
                 <div class="saas-form-group">
-                    <label class="saas-form-label">Date</label>
+                    <label for="recordSalesDate" class="saas-form-label">Date</label>
                     <input type="date" class="saas-form-input" id="recordSalesDate" required>
                 </div>
                 <div class="saas-form-group">
-                    <label class="saas-form-label">Select Menu Product</label>
+                    <label for="recordSalesRecipeSelect" class="saas-form-label">Select Menu Product</label>
                     <select class="saas-form-select" id="recordSalesRecipeSelect" required>
                         <!-- Dynamic Options populated from recipes -->
                     </select>
                 </div>
                 <div class="saas-form-group">
-                    <label class="saas-form-label">Quantity Sold</label>
+                    <label for="recordSalesQty" class="saas-form-label">Quantity Sold</label>
                     <input type="number" class="saas-form-input" id="recordSalesQty" min="1" placeholder="e.g. 50" required>
                 </div>
                 <button type="submit" class="saas-btn saas-btn-primary" style="width: 100%; margin-top: 12px;">Submit Sales Log</button>
@@ -6682,26 +6682,26 @@
             <div class="modal-body" style="padding: 16px; display:flex; flex-direction:column; gap:12px; max-height: 420px; overflow-y: auto;">
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Full Name</label>
+                        <label for="newCustomerName" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Full Name</label>
                         <input type="text" id="newCustomerName" placeholder="Customer's name" class="pos-input" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 8px 12px; outline: none; font-weight: 600; font-size: 0.8rem;">
                     </div>
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Mobile Number</label>
+                        <label for="newCustomerPhone" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Mobile Number</label>
                         <input type="text" id="newCustomerPhone" placeholder="Mobile number" class="pos-input" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 8px 12px; outline: none; font-weight: 600; font-size: 0.8rem;">
                     </div>
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Fav Food</label>
+                        <label for="newCustomerFavFood" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Fav Food</label>
                         <input type="text" id="newCustomerFavFood" placeholder="e.g. Samosa" class="pos-input" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 6px 10px; outline: none; font-size: 0.78rem;">
                     </div>
                     <div>
-                        <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Fav Drink</label>
+                        <label for="newCustomerFavDrink" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Fav Drink</label>
                         <input type="text" id="newCustomerFavDrink" placeholder="e.g. Coffee" class="pos-input" style="width:100%; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 6px 10px; outline: none; font-size: 0.78rem;">
                     </div>
                 </div>
                 <div>
-                    <label style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Custom Preferences / Prep Notes</label>
+                    <label for="newCustomerNotes" style="display:block; font-size:0.8rem; font-weight:700; margin-bottom:4px; color: #c29f68;">Custom Preferences / Prep Notes</label>
                     <textarea id="newCustomerNotes" placeholder="Type any custom preference (e.g. extra spicy, jain no onion, prefers table 3, no ice)" class="pos-input" style="width:100%; height:55px; box-sizing: border-box; background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(194, 159, 104, 0.3); color: #fff; border-radius: 8px; padding: 6px 10px; outline: none; font-size: 0.78rem; resize: none; font-family: inherit;"></textarea>
                 </div>
             </div>

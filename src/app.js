@@ -6498,29 +6498,29 @@ function initApp() {
                         <h3 style="font-weight: 800; margin-bottom: 24px; text-align:center;">Register Shift EOD Figures</h3>
                         <form id="eodSubmissionForm">
                             <div class="saas-form-group">
-                                <label class="saas-form-label">Total Gross Sales (₹)</label>
+                                <label for="eodSalesInput" class="saas-form-label">Total Gross Sales (₹)</label>
                                 <input type="number" class="saas-form-input" id="eodSalesInput" placeholder="e.g. 210000" value="${actualSales}" required>
                             </div>
                             <div class="saas-form-group">
-                                <label class="saas-form-label">Total Operating Expenses (₹)</label>
+                                <label for="eodExpensesInput" class="saas-form-label">Total Operating Expenses (₹)</label>
                                 <input type="number" class="saas-form-input" id="eodExpensesInput" placeholder="e.g. 15000" value="${actualExpenses}" required>
                             </div>
                             <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px;">
                                 <div class="saas-form-group">
-                                    <label class="saas-form-label">Cash Collected (₹)</label>
+                                    <label for="eodCashInput" class="saas-form-label">Cash Collected (₹)</label>
                                     <input type="number" class="saas-form-input" id="eodCashInput" placeholder="e.g. 50000" value="${actualCash}" required>
                                 </div>
                                 <div class="saas-form-group">
-                                    <label class="saas-form-label">UPI Collected (₹)</label>
+                                    <label for="eodUpiInput" class="saas-form-label">UPI Collected (₹)</label>
                                     <input type="number" class="saas-form-input" id="eodUpiInput" placeholder="e.g. 120000" value="${actualUpi}" required>
                                 </div>
                                 <div class="saas-form-group">
-                                    <label class="saas-form-label">Card Collected (₹)</label>
+                                    <label for="eodCardInput" class="saas-form-label">Card Collected (₹)</label>
                                     <input type="number" class="saas-form-input" id="eodCardInput" placeholder="e.g. 40000" value="${actualCard}" required>
                                 </div>
                             </div>
                             <div class="saas-form-group">
-                                <label class="saas-form-label">Orders Completed Count</label>
+                                <label for="eodOrdersInput" class="saas-form-label">Orders Completed Count</label>
                                 <input type="number" class="saas-form-input" id="eodOrdersInput" placeholder="e.g. 1020" value="${actualOrders}" required>
                             </div>
                             <button type="submit" class="saas-btn saas-btn-primary" style="width:100%; margin-top:16px;">Submit EOD Report</button>

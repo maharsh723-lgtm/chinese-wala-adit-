@@ -1320,16 +1320,16 @@ function _initThisModule() {
                 <div style="display:flex; flex-direction:column; gap:16px;">
                     <div style="display:grid; grid-template-columns: 1fr 1fr; gap:16px;">
                         <div>
-                            <label style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:6px;">METRICS SELECTION</label>
-                            <select style="width:100%; padding:8px; background:var(--bg-sidebar); border:1px solid var(--border); color:#fff; border-radius:6px;">
+                            <label for="auto-report-metrics-selection" style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:6px;">METRICS SELECTION</label>
+                            <select id="auto-report-metrics-selection" style="width:100%; padding:8px; background:var(--bg-sidebar); border:1px solid var(--border); color:#fff; border-radius:6px;">
                                 <option>POS Revenue & Gross Sales</option>
                                 <option>Ingredient Cost & COGS</option>
                                 <option>Wastage Levels & Loss valuation</option>
                             </select>
                         </div>
                         <div>
-                            <label style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:6px;">GROUP BY DIMENSION</label>
-                            <select style="width:100%; padding:8px; background:var(--bg-sidebar); border:1px solid var(--border); color:#fff; border-radius:6px;">
+                            <label for="auto-report-group-by-dimension" style="font-size:0.75rem; color:var(--text-tertiary); display:block; margin-bottom:6px;">GROUP BY DIMENSION</label>
+                            <select id="auto-report-group-by-dimension" style="width:100%; padding:8px; background:var(--bg-sidebar); border:1px solid var(--border); color:#fff; border-radius:6px;">
                                 <option>None</option>
                                 <option>Outlet store</option>
                                 <option>Menu category</option>

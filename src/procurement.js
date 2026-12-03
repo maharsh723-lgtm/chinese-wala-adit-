@@ -581,7 +581,7 @@
 
             <!-- Draft PO Form -->
             <div>
-              <label class="proc-form-label">Default Supplier</label>
+              <label for="draft-po-supplier" class="proc-form-label">Default Supplier</label>
               <select class="saas-form-control" id="draft-po-supplier" style="width:100%;">
                 <option value="">-- Choose Supplier --</option>
                 ${suppliersList.map(s => `<option value="${s.id}" ${draftPO.supplierId === s.id ? 'selected' : ''}>${s.name}</option>`).join('')}
@@ -590,15 +590,15 @@
 
             <div style="display:grid; grid-template-columns:1fr; gap:12px;">
               <div>
-                <label class="proc-form-label">Expected Delivery Date</label>
+                <label for="draft-po-expected-date" class="proc-form-label">Expected Delivery Date</label>
                 <input type="date" class="saas-form-control" id="draft-po-expected-date" value="${draftPO.expectedDeliveryDate || ''}" style="width:100%;">
               </div>
               <div>
-                <label class="proc-form-label">Public Notes / Instructions</label>
+                <label for="draft-po-notes" class="proc-form-label">Public Notes / Instructions</label>
                 <textarea class="saas-form-control" id="draft-po-notes" placeholder="Delivery instructions..." style="width:100%; height:50px; resize:none;">${draftPO.notes || ''}</textarea>
               </div>
               <div>
-                <label class="proc-form-label">Internal Remarks (Audit Trail)</label>
+                <label for="draft-po-internal-remarks" class="proc-form-label">Internal Remarks (Audit Trail)</label>
                 <textarea class="saas-form-control" id="draft-po-internal-remarks" placeholder="Internal audit remarks..." style="width:100%; height:50px; resize:none;">${draftPO.internalRemarks || ''}</textarea>
               </div>
             </div>
@@ -1134,32 +1134,32 @@
         
         <form id="supplier-form" style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; font-size:0.8rem;">
           <div>
-            <label class="proc-form-label">Supplier/Business Name *</label>
-            <input type="text" class="saas-form-control" name="name" value="${supplier?.name || ''}" required style="width:100%;">
+            <label for="auto-procur-name-supplier-business-name" class="proc-form-label">Supplier/Business Name *</label>
+            <input id="auto-procur-name-supplier-business-name" type="text" class="saas-form-control" name="name" value="${supplier?.name || ''}" required style="width:100%;">
           </div>
           <div>
-            <label class="proc-form-label">Contact Person Name *</label>
-            <input type="text" class="saas-form-control" name="contactPerson" value="${supplier?.contactPerson || ''}" required style="width:100%;">
+            <label for="auto-procur-contactperson-contact-person" class="proc-form-label">Contact Person Name *</label>
+            <input id="auto-procur-contactperson-contact-person" type="text" class="saas-form-control" name="contactPerson" value="${supplier?.contactPerson || ''}" required style="width:100%;">
           </div>
           <div>
-            <label class="proc-form-label">Mobile Number *</label>
-            <input type="text" class="saas-form-control" name="mobileNumber" value="${supplier?.mobileNumber || ''}" required style="width:100%;">
+            <label for="auto-procur-mobilenumber-mobile-number" class="proc-form-label">Mobile Number *</label>
+            <input id="auto-procur-mobilenumber-mobile-number" type="text" class="saas-form-control" name="mobileNumber" value="${supplier?.mobileNumber || ''}" required style="width:100%;">
           </div>
           <div>
-            <label class="proc-form-label">WhatsApp Number *</label>
-            <input type="text" class="saas-form-control" name="whatsappNumber" value="${supplier?.whatsappNumber || ''}" required style="width:100%;">
+            <label for="auto-procur-whatsappnumber-whatsapp-numb" class="proc-form-label">WhatsApp Number *</label>
+            <input id="auto-procur-whatsappnumber-whatsapp-numb" type="text" class="saas-form-control" name="whatsappNumber" value="${supplier?.whatsappNumber || ''}" required style="width:100%;">
           </div>
           <div style="grid-column: span 2;">
-            <label class="proc-form-label">Email Address</label>
-            <input type="email" class="saas-form-control" name="email" value="${supplier?.email || ''}" style="width:100%;">
+            <label for="auto-procur-email-email-address" class="proc-form-label">Email Address</label>
+            <input id="auto-procur-email-email-address" type="email" class="saas-form-control" name="email" value="${supplier?.email || ''}" style="width:100%;">
           </div>
           <div>
-            <label class="proc-form-label">GST Number (GSTIN)</label>
-            <input type="text" class="saas-form-control" name="gstNumber" value="${supplier?.gstNumber || ''}" placeholder="e.g. 24AAACB1234F1Z5" style="width:100%; font-family:monospace;">
+            <label for="auto-procur-gstnumber-gst-number-gstin" class="proc-form-label">GST Number (GSTIN)</label>
+            <input id="auto-procur-gstnumber-gst-number-gstin" type="text" class="saas-form-control" name="gstNumber" value="${supplier?.gstNumber || ''}" placeholder="e.g. 24AAACB1234F1Z5" style="width:100%; font-family:monospace;">
           </div>
           <div>
-            <label class="proc-form-label">Payment Terms</label>
-            <select class="saas-form-control" name="paymentTerms" style="width:100%;">
+            <label for="auto-procur-paymentterms-payment-terms" class="proc-form-label">Payment Terms</label>
+            <select id="auto-procur-paymentterms-payment-terms" class="saas-form-control" name="paymentTerms" style="width:100%;">
               <option value="COD" ${supplier?.paymentTerms === 'COD' ? 'selected' : ''}>COD (Cash on Delivery)</option>
               <option value="Net 15" ${supplier?.paymentTerms === 'Net 15' ? 'selected' : ''}>Net 15</option>
               <option value="Net 30" ${supplier?.paymentTerms === 'Net 30' ? 'selected' : ''}>Net 30</option>
@@ -1167,20 +1167,20 @@
             </select>
           </div>
           <div>
-            <label class="proc-form-label">Delivery Days (Lead Time)</label>
-            <input type="number" class="saas-form-control" name="deliveryDays" value="${supplier?.deliveryDays || 3}" min="1" style="width:100%;">
+            <label for="auto-procur-deliverydays-delivery-days-l" class="proc-form-label">Delivery Days (Lead Time)</label>
+            <input id="auto-procur-deliverydays-delivery-days-l" type="number" class="saas-form-control" name="deliveryDays" value="${supplier?.deliveryDays || 3}" min="1" style="width:100%;">
           </div>
           <div style="display:flex; align-items:center; gap:8px; margin-top:20px;">
             <input type="checkbox" name="isPreferred" id="chk-pref" ${supplier?.isPreferred ? 'checked' : ''} style="width:16px; height:16px;">
             <label for="chk-pref" style="font-weight:700; cursor:pointer;">Mark as Preferred Supplier</label>
           </div>
           <div style="grid-column: span 2;">
-            <label class="proc-form-label">Address</label>
-            <textarea class="saas-form-control" name="address" style="width:100%; height:45px; resize:none;">${supplier?.address || ''}</textarea>
+            <label for="auto-procur-address-address" class="proc-form-label">Address</label>
+            <textarea id="auto-procur-address-address" class="saas-form-control" name="address" style="width:100%; height:45px; resize:none;">${supplier?.address || ''}</textarea>
           </div>
           <div style="grid-column: span 2;">
-            <label class="proc-form-label">Notes</label>
-            <textarea class="saas-form-control" name="notes" style="width:100%; height:45px; resize:none;">${supplier?.notes || ''}</textarea>
+            <label for="auto-procur-notes-notes" class="proc-form-label">Notes</label>
+            <textarea id="auto-procur-notes-notes" class="saas-form-control" name="notes" style="width:100%; height:45px; resize:none;">${supplier?.notes || ''}</textarea>
           </div>
           
           <div style="grid-column: span 2; display: flex; gap: 8px; justify-content: flex-end; border-top:1px solid var(--border); padding-top:16px; margin-top:12px;">
@@ -1540,32 +1540,32 @@
         
         <form id="supplier-form" style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; font-size:0.8rem;">
           <div>
-            <label class="proc-form-label">Supplier/Business Name *</label>
-            <input type="text" class="saas-form-control" name="name" value="${supplier?.name || ''}" required style="width:100%;">
+            <label for="auto-procur-name-supplier-business-name-1" class="proc-form-label">Supplier/Business Name *</label>
+            <input id="auto-procur-name-supplier-business-name-1" type="text" class="saas-form-control" name="name" value="${supplier?.name || ''}" required style="width:100%;">
           </div>
           <div>
-            <label class="proc-form-label">Contact Person Name *</label>
-            <input type="text" class="saas-form-control" name="contactPerson" value="${supplier?.contactPerson || ''}" required style="width:100%;">
+            <label for="auto-procur-contactperson-contact-person-2" class="proc-form-label">Contact Person Name *</label>
+            <input id="auto-procur-contactperson-contact-person-2" type="text" class="saas-form-control" name="contactPerson" value="${supplier?.contactPerson || ''}" required style="width:100%;">
           </div>
           <div>
-            <label class="proc-form-label">Mobile Number *</label>
-            <input type="text" class="saas-form-control" name="mobileNumber" value="${supplier?.mobileNumber || ''}" required style="width:100%;">
+            <label for="auto-procur-mobilenumber-mobile-number-3" class="proc-form-label">Mobile Number *</label>
+            <input id="auto-procur-mobilenumber-mobile-number-3" type="text" class="saas-form-control" name="mobileNumber" value="${supplier?.mobileNumber || ''}" required style="width:100%;">
           </div>
           <div>
-            <label class="proc-form-label">WhatsApp Number *</label>
-            <input type="text" class="saas-form-control" name="whatsappNumber" value="${supplier?.whatsappNumber || ''}" required style="width:100%;">
+            <label for="auto-procur-whatsappnumber-whatsapp-numb-4" class="proc-form-label">WhatsApp Number *</label>
+            <input id="auto-procur-whatsappnumber-whatsapp-numb-4" type="text" class="saas-form-control" name="whatsappNumber" value="${supplier?.whatsappNumber || ''}" required style="width:100%;">
           </div>
           <div style="grid-column: span 2;">
-            <label class="proc-form-label">Email Address</label>
-            <input type="email" class="saas-form-control" name="email" value="${supplier?.email || ''}" style="width:100%;">
+            <label for="auto-procur-email-email-address-5" class="proc-form-label">Email Address</label>
+            <input id="auto-procur-email-email-address-5" type="email" class="saas-form-control" name="email" value="${supplier?.email || ''}" style="width:100%;">
           </div>
           <div>
-            <label class="proc-form-label">GST Number (GSTIN)</label>
-            <input type="text" class="saas-form-control" name="gstNumber" value="${supplier?.gstNumber || ''}" placeholder="e.g. 24AAACB1234F1Z5" style="width:100%; font-family:monospace;">
+            <label for="auto-procur-gstnumber-gst-number-gstin-6" class="proc-form-label">GST Number (GSTIN)</label>
+            <input id="auto-procur-gstnumber-gst-number-gstin-6" type="text" class="saas-form-control" name="gstNumber" value="${supplier?.gstNumber || ''}" placeholder="e.g. 24AAACB1234F1Z5" style="width:100%; font-family:monospace;">
           </div>
           <div>
-            <label class="proc-form-label">Payment Terms</label>
-            <select class="saas-form-control" name="paymentTerms" style="width:100%;">
+            <label for="auto-procur-paymentterms-payment-terms-7" class="proc-form-label">Payment Terms</label>
+            <select id="auto-procur-paymentterms-payment-terms-7" class="saas-form-control" name="paymentTerms" style="width:100%;">
               <option value="COD" ${supplier?.paymentTerms === 'COD' ? 'selected' : ''}>COD (Cash on Delivery)</option>
               <option value="Net 15" ${supplier?.paymentTerms === 'Net 15' ? 'selected' : ''}>Net 15</option>
               <option value="Net 30" ${supplier?.paymentTerms === 'Net 30' ? 'selected' : ''}>Net 30</option>
@@ -1573,20 +1573,20 @@
             </select>
           </div>
           <div>
-            <label class="proc-form-label">Delivery Days (Lead Time)</label>
-            <input type="number" class="saas-form-control" name="deliveryDays" value="${supplier?.deliveryDays || 3}" min="1" style="width:100%;">
+            <label for="auto-procur-deliverydays-delivery-days-l-8" class="proc-form-label">Delivery Days (Lead Time)</label>
+            <input id="auto-procur-deliverydays-delivery-days-l-8" type="number" class="saas-form-control" name="deliveryDays" value="${supplier?.deliveryDays || 3}" min="1" style="width:100%;">
           </div>
           <div style="display:flex; align-items:center; gap:8px; margin-top:20px;">
             <input type="checkbox" name="isPreferred" id="chk-pref" ${supplier?.isPreferred ? 'checked' : ''} style="width:16px; height:16px;">
             <label for="chk-pref" style="font-weight:700; cursor:pointer;">Mark as Preferred Supplier</label>
           </div>
           <div style="grid-column: span 2;">
-            <label class="proc-form-label">Address</label>
-            <textarea class="saas-form-control" name="address" style="width:100%; height:45px; resize:none;">${supplier?.address || ''}</textarea>
+            <label for="auto-procur-address-address-9" class="proc-form-label">Address</label>
+            <textarea id="auto-procur-address-address-9" class="saas-form-control" name="address" style="width:100%; height:45px; resize:none;">${supplier?.address || ''}</textarea>
           </div>
           <div style="grid-column: span 2;">
-            <label class="proc-form-label">Notes</label>
-            <textarea class="saas-form-control" name="notes" style="width:100%; height:45px; resize:none;">${supplier?.notes || ''}</textarea>
+            <label for="auto-procur-notes-notes-10" class="proc-form-label">Notes</label>
+            <textarea id="auto-procur-notes-notes-10" class="saas-form-control" name="notes" style="width:100%; height:45px; resize:none;">${supplier?.notes || ''}</textarea>
           </div>
           
           <div style="grid-column: span 2; display: flex; gap: 8px; justify-content: flex-end; border-top:1px solid var(--border); padding-top:16px; margin-top:12px;">
