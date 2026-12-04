@@ -12099,7 +12099,11 @@ function initApp() {
         const searchInput = document.getElementById("posProductSearch");
         if (searchInput && !searchInput.dataset.listenerBound) {
             searchInput.dataset.listenerBound = "true";
+            searchInput.addEventListener("beforeinput", () => {
+                window._airSearchPending = null;
+            });
             searchInput.addEventListener("input", () => {
+                window._airSearchPending = null;
                 renderPosProductsList();
             });
         }
@@ -16649,9 +16653,28 @@ function initApp() {
         }
     }
 
+    /**
+     * Commits a deferred keystroke into #posProductSearch only if the browser did not natively insert it.
+     * Prevents first-character duplication in environments where focus-on-keydown still delivers native char input.
+     */
+    function flushAirSearchPending(expectedToken = null) {
+        const pending = window._airSearchPending;
+        if (!pending || (expectedToken && pending !== expectedToken)) return;
+        window._airSearchPending = null;
+        const searchInput = document.getElementById("posProductSearch");
+        if (!searchInput || searchInput.value !== pending.prevVal) return;
+        searchInput.value = `${pending.prevVal}${pending.ch}`;
+        if (typeof searchInput.setSelectionRange === "function") {
+            const len = searchInput.value.length;
+            searchInput.setSelectionRange(len, len);
+        }
+        searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
     // Keyboard shortcuts
     window.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
+            window._airSearchPending = null;
             const modalIds = [
                 "modalPOSModifiers",
                 "modalPOSCreateCustomer",
@@ -16688,6 +16711,10 @@ function initApp() {
         const active = document.activeElement;
         const activeTag = active ? active.tagName : "";
         const isEditableActive = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT" || !!active?.isContentEditable;
+
+        if (window._airSearchPending && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            flushAirSearchPending();
+        }
 
         if (e.key === "F1") {
             e.preventDefault();
@@ -16727,18 +16754,22 @@ function initApp() {
             const searchInput = document.getElementById("posProductSearch");
             if (!searchInput) return;
 
-            e.preventDefault();
-            searchInput.value = `${searchInput.value || ""}${e.key}`;
+            // Focus without preventDefault so the browser/webview delivers the native char once.
+            // Keep a short fallback for synthetic keydown-only dispatches that emit no char/input.
+            const prevVal = searchInput.value || "";
+            const ch = e.key;
+            const token = { prevVal, ch };
+            window._airSearchPending = token;
             try {
                 searchInput.focus({ preventScroll: true });
             } catch {
                 searchInput.focus();
             }
             if (typeof searchInput.setSelectionRange === "function") {
-                const len = searchInput.value.length;
+                const len = prevVal.length;
                 searchInput.setSelectionRange(len, len);
             }
-            searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+            setTimeout(() => flushAirSearchPending(token), 15);
         }
     });
 
