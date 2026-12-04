@@ -11606,11 +11606,6 @@ function initApp() {
                 <div class="pos-product-tile ${isOutOfStock ? 'disabled' : ''}" data-id="${p.id}">
                     <div class="tile-image-container">
                         <img src="${resolvedTileImg}" class="tile-image" alt="${escapeHTML(p.name || '')}" data-name="${escapeHTML(p.name || '')}" data-cat="${escapeHTML(p.category || '')}" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src=window.getClientMenuItemImage(this.dataset.name||'',this.dataset.cat||'');}">
-                        <div class="tile-gradient-overlay"></div>
-                        
-                        <div class="tile-top-badges">
-                            <span class="tile-category-tag">${p.category}</span>
-                        </div>
                     </div>
                     
                     <div class="tile-content">

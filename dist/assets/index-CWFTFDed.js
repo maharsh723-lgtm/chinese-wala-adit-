@@ -12116,11 +12116,6 @@ Status: Pending Area Manager Signoff`;const n=`https://api.whatsapp.com/send?pho
                 <div class="pos-product-tile ${h?"disabled":""}" data-id="${i.id}">
                     <div class="tile-image-container">
                         <img src="${g}" class="tile-image" alt="${Pt(i.name||"")}" data-name="${Pt(i.name||"")}" data-cat="${Pt(i.category||"")}" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src=window.getClientMenuItemImage(this.dataset.name||'',this.dataset.cat||'');}">
-                        <div class="tile-gradient-overlay"></div>
-                        
-                        <div class="tile-top-badges">
-                            <span class="tile-category-tag">${i.category}</span>
-                        </div>
                     </div>
                     
                     <div class="tile-content">
