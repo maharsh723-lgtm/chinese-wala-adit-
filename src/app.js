@@ -16685,6 +16685,10 @@ function initApp() {
         }
         if (currentActiveScreen !== 'billing') return;
         
+        const active = document.activeElement;
+        const activeTag = active ? active.tagName : "";
+        const isEditableActive = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT" || !!active?.isContentEditable;
+
         if (e.key === "F1") {
             e.preventDefault();
             document.getElementById("posProductSearch")?.focus();
@@ -16703,19 +16707,17 @@ function initApp() {
         } else if (e.key === "F10") {
             e.preventDefault();
             document.getElementById("btnRefundOrder")?.click();
-        } else if (e.key === "Delete") {
+        } else if (e.key === "Delete" && !isEditableActive) {
             e.preventDefault();
             document.getElementById("btnVoidItem")?.click();
-        } else if (e.key === "Backspace" && document.activeElement.tagName !== "INPUT" && document.activeElement.tagName !== "TEXTAREA") {
+        } else if (e.key === "Backspace" && !isEditableActive) {
             e.preventDefault();
             document.getElementById("btnRemoveItem")?.click();
         } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
             e.preventDefault();
             document.getElementById("btnOpenDrawer")?.click();
         } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && e.key && e.key.length === 1 && /\S/.test(e.key)) {
-            const active = document.activeElement;
-            const tag = active ? active.tagName : "";
-            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active?.isContentEditable) return;
+            if (isEditableActive) return;
 
             const hasOpenOverlay = Array.from(document.querySelectorAll(".modal-overlay, #login-overlay"))
                 .some(el => getComputedStyle(el).display !== "none")
