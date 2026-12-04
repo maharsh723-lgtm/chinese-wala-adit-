@@ -11551,9 +11551,6 @@ function initApp() {
         
         let cardsHtml = '';
         filtered.forEach(p => {
-            const popularBadge = p.isPopular ? `<span class="tile-popular-badge">POPULAR</span>` : '';
-            const chefBadge = p.isFavorite ? `<span class="tile-chef-badge"><i data-lucide="chef-hat"></i> RECOMMEND</span>` : '';
-            const favClass = p.isFavorite ? 'active' : '';
             const vegClass = p.isVeg ? 'veg' : 'non-veg';
             
             let displayStock = (p.stock !== undefined && p.stock !== null && p.stock > 0) ? p.stock : 100;
@@ -11616,13 +11613,7 @@ function initApp() {
                         
                         <div class="tile-top-badges">
                             <span class="tile-category-tag">${p.category}</span>
-                            ${popularBadge}
-                            ${chefBadge}
                         </div>
-                        
-                        <button type="button" class="tile-fav-btn ${favClass}" data-id="${p.id}">
-                            <i data-lucide="heart" style="fill: ${p.isFavorite ? 'currentColor' : 'none'};"></i>
-                        </button>
                         
                         <div class="tile-bottom-meta">
                             <span class="meta-item"><i data-lucide="star" style="fill:currentColor;"></i> ${rating}</span>
@@ -11698,7 +11689,7 @@ function initApp() {
                     <div class="empty-subtitle">Search products or scan a barcode to begin billing.</div>
                     
                     <div class="quick-add-section">
-                        <span class="quick-add-title">Quick Add Popular</span>
+                        <span class="quick-add-title">Quick Add</span>
                         <div class="quick-add-grid">
                             <button type="button" class="quick-add-btn" data-id="cw-n-1">
                                 <i data-lucide="plus"></i> Hakka Noodles
@@ -12178,21 +12169,9 @@ function initApp() {
         if (productGrid && !productGrid.dataset.listenerBound) {
             productGrid.dataset.listenerBound = "true";
             productGrid.addEventListener("click", (e) => {
-                const favBtn = e.target.closest(".tile-fav-btn");
                 const addBtn = e.target.closest(".tile-add-btn");
                 const plusBtn = e.target.closest(".tile-qty-btn.plus");
                 const minusBtn = e.target.closest(".tile-qty-btn.minus");
-                
-                if (favBtn) {
-                    e.stopPropagation();
-                    const pid = favBtn.getAttribute("data-id");
-                    const prod = posProducts.find(p => p.id === pid);
-                    if (prod) {
-                        prod.isFavorite = prod.isFavorite ? 0 : 1;
-                        renderPosProductsList();
-                    }
-                    return;
-                }
                 
                 if (addBtn) {
                     const pid = addBtn.getAttribute("data-id");
