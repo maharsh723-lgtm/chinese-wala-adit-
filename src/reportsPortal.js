@@ -406,13 +406,17 @@ function _initThisModule() {
             </div>
 
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:20px;">
-                <div style="background:rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius:12px; padding:20px;">
+                <div style="background:rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius:12px; padding:20px; min-width:0;">
                     <div style="font-weight:700; font-size:0.9rem; margin-bottom:12px; color:var(--text-secondary);">Revenue & Profit Trend</div>
-                    <canvas id="chartRevenueProfit" style="width:100%; height:260px;"></canvas>
+                    <div style="position:relative; width:100%; height:260px;">
+                        <canvas id="chartRevenueProfit"></canvas>
+                    </div>
                 </div>
-                <div style="background:rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius:12px; padding:20px;">
+                <div style="background:rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius:12px; padding:20px; min-width:0;">
                     <div style="font-weight:700; font-size:0.9rem; margin-bottom:12px; color:var(--text-secondary);">Food Cost % Trend</div>
-                    <canvas id="chartFoodCostTrend" style="width:100%; height:260px;"></canvas>
+                    <div style="position:relative; width:100%; height:260px;">
+                        <canvas id="chartFoodCostTrend"></canvas>
+                    </div>
                 </div>
             </div>
         `;
@@ -477,13 +481,17 @@ function _initThisModule() {
 
         container.innerHTML = `
             <div style="display:grid; grid-template-columns: 1fr 1fr; gap:20px; margin-bottom:24px;">
-                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px;">
+                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; min-width:0;">
                     <div style="font-weight:700; margin-bottom:12px;">Sales by Payment Method</div>
-                    <canvas id="chartPaymentMethod" style="width:100%; height:240px;"></canvas>
+                    <div style="position:relative; width:100%; height:240px;">
+                        <canvas id="chartPaymentMethod"></canvas>
+                    </div>
                 </div>
-                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px;">
+                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; min-width:0;">
                     <div style="font-weight:700; margin-bottom:12px;">Sales by Outlet Branch</div>
-                    <canvas id="chartOutletSales" style="width:100%; height:240px;"></canvas>
+                    <div style="position:relative; width:100%; height:240px;">
+                        <canvas id="chartOutletSales"></canvas>
+                    </div>
                 </div>
             </div>
 
@@ -644,10 +652,10 @@ function _initThisModule() {
                     </div>
                 </div>
 
-                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; justify-content:space-between;">
+                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; justify-content:space-between; min-width:0;">
                     <div style="font-weight:700; margin-bottom:12px;">Hourly Sales Distribution (Peak Hours)</div>
-                    <div style="flex:1; min-height:280px; position:relative;">
-                        <canvas id="chartMenuHourly" style="width:100%; height:260px;"></canvas>
+                    <div style="width:100%; height:280px; position:relative;">
+                        <canvas id="chartMenuHourly"></canvas>
                     </div>
                 </div>
             </div>
@@ -836,10 +844,10 @@ function _initThisModule() {
                     </div>
                 </div>
 
-                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; justify-content:space-between;">
+                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; justify-content:space-between; min-width:0;">
                     <div style="font-weight:700; margin-bottom:12px;">Consumption history trend</div>
-                    <div style="flex:1; min-height:240px; position:relative;">
-                        <canvas id="chartIngredientHistory" style="width:100%; height:220px;"></canvas>
+                    <div style="width:100%; height:240px; position:relative;">
+                        <canvas id="chartIngredientHistory"></canvas>
                     </div>
                 </div>
             </div>

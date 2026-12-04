@@ -645,7 +645,7 @@ function _initThisModule() {
                 </div>
 
                 <!-- Right Charts Panel -->
-                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; justify-content:space-between;">
+                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; justify-content:space-between; min-width:0;">
                     <div style="font-weight:700; margin-bottom:12px; color:#fff;">Product Revenue Performance</div>
                     <div style="display:grid; grid-template-columns: repeat(5, 1fr); gap:10px; margin-bottom:16px;">
                         <div style="background:rgba(255,255,255,0.02); padding:10px; border-radius:6px; border:1px solid var(--border);"><span style="font-size:0.65rem; color:var(--text-tertiary); display:block;">Today's Rev</span><strong style="font-size:0.85rem; color:#fff;">₹${(soldToday * price).toFixed(0)}</strong></div>
@@ -654,8 +654,8 @@ function _initThisModule() {
                         <div style="background:rgba(255,255,255,0.02); padding:10px; border-radius:6px; border:1px solid var(--border);"><span style="font-size:0.65rem; color:var(--text-tertiary); display:block;">Yearly Rev</span><strong style="font-size:0.85rem; color:#fff;">₹${(soldYear * price).toFixed(0)}</strong></div>
                         <div style="background:rgba(255,255,255,0.02); padding:10px; border-radius:6px; border:1px solid var(--border);"><span style="font-size:0.65rem; color:var(--text-tertiary); display:block;">Lifetime Rev</span><strong style="font-size:0.85rem; color:#10b981;">₹${(soldLifetime * price).toFixed(0)}</strong></div>
                     </div>
-                    <div style="flex:1; min-height:220px; position:relative;">
-                        <canvas id="chartProductTrends" style="width:100%; height:220px;"></canvas>
+                    <div style="width:100%; height:240px; position:relative;">
+                        <canvas id="chartProductTrends"></canvas>
                     </div>
                 </div>
             </div>

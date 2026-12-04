@@ -378,13 +378,17 @@ function _initThisModule() {
 
             <!-- Dashboard Charts -->
             <div style="display:grid; grid-template-columns: 1.5fr 1fr; gap:20px;">
-                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px;">
+                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; min-width:0;">
                     <div style="font-weight:700; margin-bottom:12px; color:var(--text-secondary);">Visits Growth & Frequency Trend</div>
-                    <canvas id="chartGuestGrowth" style="width:100%; height:260px;"></canvas>
+                    <div style="position:relative; width:100%; height:260px;">
+                        <canvas id="chartGuestGrowth"></canvas>
+                    </div>
                 </div>
-                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px;">
+                <div style="background:rgba(255,255,255,0.02); border:1px solid var(--border); border-radius:12px; padding:20px; min-width:0;">
                     <div style="font-weight:700; margin-bottom:12px; color:var(--text-secondary);">Preferred Dining Categories</div>
-                    <canvas id="chartPreferredCategories" style="width:100%; height:260px;"></canvas>
+                    <div style="position:relative; width:100%; height:260px;">
+                        <canvas id="chartPreferredCategories"></canvas>
+                    </div>
                 </div>
             </div>
         `;
