@@ -614,14 +614,13 @@ body.dark-theme .saas-btn-secondary {
 }
 
 .kpi-card {
-    background: rgba(255, 255, 255, 0.85);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border: 1px solid rgba(255, 255, 255, 0.6);
+    background: rgba(255, 255, 255, 0.96);
+    border: 1px solid rgba(46, 35, 31, 0.08);
     border-radius: var(--radius-md);
     padding: 20px;
     box-shadow: var(--shadow-sm);
-    transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+    contain: layout style;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, border-color 0.2s ease;
 }
 
 body.dark-theme .kpi-card {
@@ -684,16 +683,15 @@ body.dark-theme .kpi-card {
 }
 
 .widget-card {
-    background: rgba(255, 255, 255, 0.82);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background: rgba(255, 255, 255, 0.96);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     padding: 24px;
     box-shadow: var(--shadow-sm);
     display: flex;
     flex-direction: column;
-    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s ease, border-color 0.3s ease;
+    contain: layout style;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, border-color 0.2s ease;
 }
 
 .widget-card:hover {
@@ -722,15 +720,13 @@ body.dark-theme .widget-card {
 
 /* Tables Styling */
 .saas-table-container {
-    background: rgba(255, 255, 255, 0.82);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background: rgba(255, 255, 255, 0.96);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     overflow-x: auto;
     margin-bottom: 24px;
     box-shadow: var(--shadow-sm);
-    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s ease, border-color 0.3s ease;
+    transition: box-shadow 0.2s ease, border-color 0.2s ease;
 }
 
 .saas-table-container:hover {
@@ -890,16 +886,15 @@ body.dark-theme .saas-table tr:hover td {
 }
 
 .recipe-prod-card {
-    background: rgba(255, 255, 255, 0.82);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background: rgba(255, 255, 255, 0.96);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     padding: 24px;
     display: flex;
     flex-direction: column;
     box-shadow: var(--shadow-sm);
-    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s ease, border-color 0.3s ease;
+    contain: layout style;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, border-color 0.2s ease;
 }
 
 .recipe-prod-card:hover {
@@ -980,14 +975,12 @@ body.dark-theme .cost-calculator-widget {
 }
 
 .wastage-logger-card {
-    background: rgba(255, 255, 255, 0.82);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    background: rgba(255, 255, 255, 0.96);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     padding: 24px;
     box-shadow: var(--shadow-sm);
-    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.3s ease, border-color 0.3s ease;
+    transition: box-shadow 0.2s ease, border-color 0.2s ease;
 }
 
 .wastage-logger-card:hover {
@@ -3433,7 +3426,8 @@ body.sidebar-collapsed .sidebar-collapse-toggle-btn {
     display: flex;
     flex-direction: column;
     box-shadow: var(--pos-card-shadow);
-    transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    contain: layout style;
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, border-color 0.2s ease;
     position: relative;
     height: 220px; /* Fixed height to prevent price/button footer clipping */
 }
@@ -7567,13 +7561,13 @@ body.sidebar-collapsed .sidebar-collapse-toggle-btn {
 
 /* Glassmorphic KPI Widget cards */
 .reports-kpi-card {
-    background: rgba(255, 255, 255, 0.02);
+    background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: var(--radius-md);
     padding: 20px;
-    box-shadow: 0 4px 20px rgba(0,0,0,0.05);
-    backdrop-filter: blur(5px);
-    transition: all 0.3s ease;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.05);
+    contain: layout style;
+    transition: transform 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
     display: flex;
     flex-direction: column;
     gap: 8px;

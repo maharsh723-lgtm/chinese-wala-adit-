@@ -81,9 +81,17 @@ function _initThisModule() {
         return { start, end };
     }
 
-    // 4. Fetch State
-    async function loadData() {
+    // 4. Fetch State (reuses shared app state cache when fresh)
+    async function loadData(force = false) {
         try {
+            if (!force && typeof window._cwGetSharedState === 'function') {
+                const shared = await window._cwGetSharedState(false);
+                if (shared) {
+                    state = shared;
+                    renderActiveTab();
+                    return;
+                }
+            }
             const res = await fetch(`${API_BASE}/api/state`, {
                 headers: { 'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
             });
@@ -684,11 +692,11 @@ function _initThisModule() {
     }
 
     // Expose reload function to parent app
-    window.refreshItemSalesAnalytics = loadData;
+    window.refreshItemSalesAnalytics = () => loadData(false);
 
     // Load initially only if authenticated
     if (localStorage.getItem("bk_jwt_token")) {
-        loadData();
+        loadData(false);
     }
 
     // Sockets / Live integration: Listen for checkout completed

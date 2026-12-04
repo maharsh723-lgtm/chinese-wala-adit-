@@ -35,9 +35,18 @@ function _initThisModule() {
             .replace(/'/g, '&#039;');
     }
 
-    // 3. Load State
-    async function loadData() {
+    // 3. Load State (reuses shared app state cache when fresh)
+    async function loadData(force = false) {
         try {
+            if (!force && typeof window._cwGetSharedState === 'function') {
+                const shared = await window._cwGetSharedState(false);
+                if (shared) {
+                    state = shared;
+                    renderActiveTab();
+                    bindPOSBillingHook();
+                    return;
+                }
+            }
             const res = await fetch(`${API_BASE}/api/state`, {
                 headers: { 'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
             });
@@ -871,7 +880,8 @@ function _initThisModule() {
                 if (res.ok) {
                     alert("Guest Intelligence Profile updated successfully!");
                     overlay.style.display = "none";
-                    loadData();
+                    if (typeof window._cwGetSharedState === 'function') await window._cwGetSharedState(true);
+                    loadData(true);
                 } else {
                     alert("Failed to update profile.");
                 }
@@ -961,11 +971,11 @@ function _initThisModule() {
     }
 
     // Expose reload function to parent app
-    window.refreshGuestIntelligence = loadData;
+    window.refreshGuestIntelligence = () => loadData(false);
 
     // Start Load only if authenticated
     if (localStorage.getItem("bk_jwt_token")) {
-        loadData();
+        loadData(false);
     }
 
     // Listen to real-time events via Socket.IO
@@ -974,13 +984,13 @@ function _initThisModule() {
         socket.on("order_placed", () => {
             console.log("Real-time checkout event, refreshing Guest Intelligence state...");
             if (localStorage.getItem("bk_jwt_token")) {
-                loadData();
+                loadData(true);
             }
         });
         socket.on("customer_created", () => {
             console.log("Customer profile created, reloading list...");
             if (localStorage.getItem("bk_jwt_token")) {
-                loadData();
+                loadData(true);
             }
         });
     }

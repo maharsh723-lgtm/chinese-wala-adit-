@@ -95,10 +95,23 @@ function _initThisModule() {
         return { start, end };
     }
 
-    // 4. Fetch State Data
-    async function loadData() {
+    // 4. Fetch State Data (reuses shared app state cache when fresh)
+    async function loadData(force = false) {
+        if (!force && typeof window._cwGetSharedState === 'function' && window._cwSharedStateCache) {
+            erpState = window._cwSharedStateCache;
+            renderActiveTab();
+            return;
+        }
         showSkeleton();
         try {
+            if (!force && typeof window._cwGetSharedState === 'function') {
+                const shared = await window._cwGetSharedState(false);
+                if (shared) {
+                    erpState = shared;
+                    renderActiveTab();
+                    return;
+                }
+            }
             const res = await fetch(`${API_BASE}/api/state`, {
                 headers: { 'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
             });
@@ -117,7 +130,7 @@ function _initThisModule() {
     const btnApply = document.getElementById("btnReportsApplyFilters");
     if (btnApply) {
         btnApply.addEventListener("click", () => {
-            loadData();
+            loadData(true);
         });
     }
 
@@ -1468,11 +1481,11 @@ function _initThisModule() {
     if (btnPrint) btnPrint.addEventListener("click", () => window.print());
 
     // Expose reload function to the parent app
-    window.refreshReportsPortal = loadData;
+    window.refreshReportsPortal = () => loadData(false);
 
     // Start Load only if authenticated
     if (localStorage.getItem("bk_jwt_token")) {
-        loadData();
+        loadData(false);
     }
 
     // Listen to real-time events via Socket.IO
@@ -1481,7 +1494,7 @@ function _initThisModule() {
         socket.on("order_placed", () => {
             console.log("Real-time order detected, refreshing Reports...");
             if (localStorage.getItem("bk_jwt_token")) {
-                loadData();
+                loadData(true);
             }
         });
     }

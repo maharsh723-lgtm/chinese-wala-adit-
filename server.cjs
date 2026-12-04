@@ -144,10 +144,55 @@ app.get('/api/config', (req, res) => {
   });
 });
 
+const LOCAL_STATE_VERSION_SQL = `
+  SELECT (
+    (SELECT COUNT(*) FROM pos_orders) || ':' ||
+    (SELECT COALESCE(MAX(id), '') FROM pos_orders) || ':' ||
+    (SELECT COALESCE(SUM(grandTotal), 0) FROM pos_orders) || ':' ||
+    (SELECT COUNT(*) FROM pos_orders WHERE status = 'Active') || ':' ||
+    (SELECT COUNT(*) FROM pos_kitchen_orders WHERE status IN ('Pending', 'In Progress', 'Ready')) || ':' ||
+    (SELECT COUNT(*) FROM pos_products) || ':' ||
+    (SELECT COALESCE(SUM(price), 0) FROM pos_products) || ':' ||
+    (SELECT COUNT(*) FROM inventory) || ':' ||
+    (SELECT COALESCE(SUM(stock), 0) FROM inventory) || ':' ||
+    (SELECT COUNT(*) FROM expenses) || ':' ||
+    (SELECT COALESCE(SUM(amount), 0) FROM expenses) || ':' ||
+    (SELECT COUNT(*) FROM purchases) || ':' ||
+    (SELECT COUNT(*) FROM employees) || ':' ||
+    (SELECT COALESCE(SUM(loyaltyPoints), 0) FROM pos_customers) || ':' ||
+    (SELECT COUNT(*) FROM pos_tables WHERE status != 'Available') || ':' ||
+    (SELECT COUNT(*) FROM recipes) || ':' ||
+    (SELECT COUNT(*) FROM wastage) || ':' ||
+    (SELECT COUNT(*) FROM checklists) || ':' ||
+    (SELECT COUNT(*) FROM eod_reports) || ':' ||
+    (SELECT COUNT(*) FROM leave_requests) || ':' ||
+    (SELECT COALESCE(MAX(timestamp), '') FROM pos_audit_logs)
+  ) AS version
+`;
+
+function getStateVersionLocal() {
+  try {
+    const row = db.prepare(LOCAL_STATE_VERSION_SQL).get();
+    return (row && row.version) ? String(row.version) : String(Date.now());
+  } catch {
+    return String(Date.now());
+  }
+}
+
+app.get('/api/state-version', authenticateToken, (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.json({ version: getStateVersionLocal() });
+});
+
 // API: Get Consolidated State
 app.get('/api/state', authenticateToken, (req, res) => {
   try {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    const stateVersion = getStateVersionLocal();
+    const knownVersion = req.query && req.query.knownVersion ? String(req.query.knownVersion) : '';
+    if (knownVersion && knownVersion === stateVersion) {
+      return res.json({ unchanged: true, version: stateVersion });
+    }
     // 1. Employees
     const empRows = db.prepare('SELECT * FROM employees').all();
     const employees = {};
@@ -209,8 +254,8 @@ app.get('/api/state', authenticateToken, (req, res) => {
       retailPrice: row.retailPrice
     }));
 
-    // 10. Product Sales (no short date expiration; newest 5000 rows)
-    const productSales = db.prepare('SELECT * FROM product_sales ORDER BY date DESC LIMIT 5000').all();
+    // 10. Product Sales (no short date expiration; bounded window)
+    const productSales = db.prepare('SELECT * FROM product_sales ORDER BY date DESC LIMIT 1500').all();
 
     // 11. POS Specific Tables
     const posProducts = db.prepare('SELECT * FROM pos_products').all();
@@ -218,24 +263,23 @@ app.get('/api/state', authenticateToken, (req, res) => {
     const posCustomers = db.prepare('SELECT * FROM pos_customers').all();
     const posTables = db.prepare('SELECT * FROM pos_tables').all();
     const posCoupons = db.prepare('SELECT * FROM pos_coupons').all();
-    // Load all active/historical orders, expenses, purchases, and audit logs without 30/60d disappearance
-    const posOrders = db.prepare('SELECT * FROM pos_orders ORDER BY date DESC, time DESC LIMIT 5000').all();
+    const posOrders = db.prepare('SELECT * FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000').all();
     
     const posOrderItems = db.prepare(`
       SELECT oi.* FROM pos_order_items oi
-      WHERE oi.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 5000)
+      WHERE oi.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000)
     `).all();
 
     const posKitchenOrders = db.prepare(`
       SELECT ko.* FROM pos_kitchen_orders ko
       WHERE ko.status IN ('Pending', 'In Progress', 'Ready')
-         OR ko.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 5000)
+         OR ko.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 300)
     `).all();
 
-    const posAuditLogs = db.prepare("SELECT * FROM pos_audit_logs ORDER BY timestamp DESC LIMIT 1000").all();
-    const posStockMovement = db.prepare('SELECT * FROM pos_stock_movement ORDER BY timestamp DESC LIMIT 2000').all();
-    const purchases = db.prepare('SELECT * FROM purchases ORDER BY date DESC LIMIT 5000').all();
-    const expenses = db.prepare('SELECT * FROM expenses ORDER BY date DESC LIMIT 5000').all();
+    const posAuditLogs = db.prepare("SELECT * FROM pos_audit_logs ORDER BY timestamp DESC LIMIT 200").all();
+    const posStockMovement = db.prepare('SELECT * FROM pos_stock_movement ORDER BY timestamp DESC LIMIT 500').all();
+    const purchases = db.prepare('SELECT * FROM purchases ORDER BY date DESC LIMIT 1500').all();
+    const expenses = db.prepare('SELECT * FROM expenses ORDER BY date DESC LIMIT 1500').all();
 
     const topSellingByStore = {};
     try {
@@ -261,6 +305,7 @@ app.get('/api/state', authenticateToken, (req, res) => {
     }
 
     res.json({
+      version: stateVersion,
       topSellingByStore,
       employees,
       leaveRequests,

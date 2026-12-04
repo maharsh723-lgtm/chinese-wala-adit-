@@ -8,7 +8,26 @@ if (typeof window !== "undefined") {
         console.warn('Suppressed unhandled promise rejection:', e.reason);
     });
     window.lucide = {
-        createIcons: (opts = {}) => createIcons({ icons, ...opts })
+        createIcons: (opts = {}) => {
+            const root = opts.root || (typeof document !== 'undefined' ? document : null);
+            const nameAttr = opts.nameAttr || 'data-lucide';
+            if (root) {
+                root.querySelectorAll(`svg[${nameAttr}]`).forEach((svg) => {
+                    const iconName = svg.getAttribute(nameAttr);
+                    if (iconName) svg.setAttribute('data-lucide-done', iconName);
+                    svg.removeAttribute(nameAttr);
+                });
+                if (!root.querySelector(`[${nameAttr}]`)) return;
+            }
+            createIcons({ icons, ...opts });
+            if (root) {
+                root.querySelectorAll(`svg[${nameAttr}]`).forEach((svg) => {
+                    const iconName = svg.getAttribute(nameAttr);
+                    if (iconName) svg.setAttribute('data-lucide-done', iconName);
+                    svg.removeAttribute(nameAttr);
+                });
+            }
+        }
     };
 }
 function initApp() {
@@ -209,14 +228,67 @@ function initApp() {
     }
     loadCartFromStorage();
 
-    function syncCartStateAndUI() {
+    function buildTileActionHtml(productId, cartItem, isOutOfStock) {
+        if (cartItem) {
+            return `
+                <div class="tile-qty-selector">
+                    <button type="button" class="tile-qty-btn minus" data-id="${productId}"><i data-lucide="minus"></i></button>
+                    <span class="tile-qty-val">${cartItem.quantity}</span>
+                    <button type="button" class="tile-qty-btn plus" data-id="${productId}"><i data-lucide="plus"></i></button>
+                </div>
+            `;
+        }
+        return `
+            <button type="button" class="tile-add-btn" data-id="${productId}" ${isOutOfStock ? 'disabled' : ''}>
+                <span>Add</span> <i data-lucide="plus"></i>
+            </button>
+        `;
+    }
+
+    function updateProductTileActionUI(pid) {
+        const grid = document.getElementById("posProductGrid");
+        if (!grid) return false;
+        const tiles = grid.querySelectorAll('.pos-product-tile');
+        if (!tiles.length) return false;
+        const cartQtyById = new Map();
+        posCart.forEach((item) => {
+            if (!item.modifiers || item.modifiers.length === 0) {
+                cartQtyById.set(item.productId, item);
+            }
+        });
+        tiles.forEach((tile) => {
+            const tilePid = tile.getAttribute('data-id');
+            if (pid && tilePid !== pid) return;
+            const wrapper = tile.querySelector('.tile-action-wrapper');
+            if (!wrapper) return;
+            const cartItem = cartQtyById.get(tilePid);
+            const curQtyEl = wrapper.querySelector('.tile-qty-val');
+            if (cartItem && curQtyEl) {
+                if (curQtyEl.textContent !== String(cartItem.quantity)) {
+                    curQtyEl.textContent = String(cartItem.quantity);
+                }
+                return;
+            }
+            if (!cartItem && !curQtyEl && wrapper.querySelector('.tile-add-btn')) {
+                return;
+            }
+            const isOutOfStock = tile.classList.contains('disabled');
+            wrapper.innerHTML = buildTileActionHtml(tilePid, cartItem, isOutOfStock);
+            if (window.lucide) window.lucide.createIcons({ root: wrapper });
+        });
+        return true;
+    }
+
+    function syncCartStateAndUI(changedProductId = null) {
         try {
             localStorage.setItem("pos_cart", JSON.stringify(posCart));
         } catch (e) {
             console.error("Failed to save posCart to localStorage:", e);
         }
         if (currentActiveScreen === 'billing') {
-            renderPosProductsList();
+            if (!updateProductTileActionUI(changedProductId)) {
+                renderPosProductsList();
+            }
             renderPosCartList();
         }
     }
@@ -498,6 +570,20 @@ function initApp() {
     let _syncStatePromise = null;
     let _syncMutationSeq = 0;
     let _pendingForceSync = false;
+    window._cwSharedStateCache = null;
+    window._cwSharedStateAt = 0;
+    window._cwGetSharedState = async function(forceRefresh = false) {
+        if (!forceRefresh && window._cwSharedStateCache && (Date.now() - window._cwSharedStateAt) < 15000) {
+            return window._cwSharedStateCache;
+        }
+        if (_syncStatePromise) {
+            await _syncStatePromise;
+            if (window._cwSharedStateCache) return window._cwSharedStateCache;
+        }
+        await syncStateFromServer(true);
+        return window._cwSharedStateCache;
+    };
+
     async function syncStateFromServer(isInitial = false) {
         if (_syncStatePromise) {
             if (isInitial) _pendingForceSync = true;
@@ -506,7 +592,8 @@ function initApp() {
         _syncStatePromise = (async () => {
         const startMutationSeq = _syncMutationSeq;
         try {
-            const response = await fetch(`${API_BASE}/api/state?_t=${Date.now()}`);
+            const knownParam = (!isInitial && window._lastStateVersion) ? `&knownVersion=${encodeURIComponent(window._lastStateVersion)}` : '';
+            const response = await fetch(`${API_BASE}/api/state?_t=${Date.now()}${knownParam}`);
             if (response.status === 401) {
                 console.warn("Session expired or token invalid. Redirecting to login.");
                 localStorage.removeItem("bk_jwt_token");
@@ -518,17 +605,27 @@ function initApp() {
             if (!response.ok) throw new Error("HTTP error " + response.status);
             const data = await response.json();
 
+            if (data && data.unchanged) {
+                if (data.version) window._lastStateVersion = data.version;
+                window._cwSharedStateAt = Date.now();
+                return;
+            }
+
             if (_syncMutationSeq !== startMutationSeq) {
                 _pendingForceSync = true;
                 return;
             }
             
             if (!isInitial && data.version && window._lastStateVersion && data.version === window._lastStateVersion) {
+                window._cwSharedStateCache = data;
+                window._cwSharedStateAt = Date.now();
                 return;
             }
             if (data.version) window._lastStateVersion = data.version;
+            window._cwSharedStateCache = data;
+            window._cwSharedStateAt = Date.now();
 
-            const stateJson = JSON.stringify(data);
+            const stateJson = data.version ? data.version : JSON.stringify(data);
             if (isInitial || stateJson !== lastStateJson) {
                 lastStateJson = stateJson;
 
@@ -655,12 +752,12 @@ function initApp() {
         }
     }
 
-    // Periodic Background Polling loop (every 15 seconds)
+    // Periodic Background Polling loop (version-checked every 20 seconds)
     setInterval(() => {
         if (document.visibilityState !== 'hidden') {
-            syncStateFromServer();
+            syncStateFromServer(false);
         }
-    }, 15000);
+    }, 20000);
 
     // Configure Sidebar options and hide unnecessary menus
     function configureSidebarForRoles() {
@@ -11460,29 +11557,26 @@ function initApp() {
         });
 
         container.innerHTML = html;
-        if (window.lucide) window.lucide.createIcons();
+        if (window.lucide) window.lucide.createIcons({ root: container });
     }
 
-    function addPosProductToCart(pid) {
-        const prod = posProducts.find(p => p.id === pid);
-        if (!prod) return;
+    function getStoreInventoryStockMap(storeName) {
+        const map = new Map();
+        (inventory || []).forEach((i) => {
+            if (i.store === storeName && i.label) {
+                map.set(String(i.label).toLowerCase(), i);
+            }
+        });
+        return map;
+    }
 
-        // Check if already in cart
-        const existingIdx = posCart.findIndex(item => item.productId === pid && (!item.modifiers || item.modifiers.length === 0));
-        if (existingIdx !== -1) {
-            posCart[existingIdx].quantity++;
-            syncCartStateAndUI();
-            showToast(`Increased quantity of ${prod.name}.`);
-            return;
-        }
-
-        // Check if out of stock
+    function computeProductDisplayStock(prod, storeInvMap) {
         let displayStock = (prod.stock !== undefined && prod.stock !== null && prod.stock > 0) ? prod.stock : 100;
         if (prod.ingredients && Array.isArray(prod.ingredients) && prod.ingredients.length > 0) {
             let minAvailable = Infinity;
             let validInventoryCount = 0;
-            prod.ingredients.forEach(ing => {
-                const inv = inventory.find(i => (i.label||'').toLowerCase() === (ing.name||'').toLowerCase() && i.store === getPOSStore());
+            prod.ingredients.forEach((ing) => {
+                const inv = storeInvMap.get(String(ing.name || '').toLowerCase());
                 if (inv && inv.stock > 0) {
                     validInventoryCount++;
                     const portionAvailable = Math.floor(inv.stock / (ing.qty || 1));
@@ -11493,6 +11587,24 @@ function initApp() {
                 displayStock = minAvailable;
             }
         }
+        return displayStock;
+    }
+
+    function addPosProductToCart(pid) {
+        const prod = posProducts.find(p => p.id === pid);
+        if (!prod) return;
+
+        // Check if already in cart
+        const existingIdx = posCart.findIndex(item => item.productId === pid && (!item.modifiers || item.modifiers.length === 0));
+        if (existingIdx !== -1) {
+            posCart[existingIdx].quantity++;
+            syncCartStateAndUI(pid);
+            showToast(`Increased quantity of ${prod.name}.`);
+            return;
+        }
+
+        const storeInvMap = getStoreInventoryStockMap(getPOSStore());
+        const displayStock = computeProductDisplayStock(prod, storeInvMap);
         
         if (displayStock === 0) {
             showToast("Item is out of stock in this branch!");
@@ -11507,7 +11619,7 @@ function initApp() {
             modifiers: [],
             instructions: ''
         });
-        syncCartStateAndUI();
+        syncCartStateAndUI(pid);
         showToast(`${prod.name} added to cart.`);
     }
 
@@ -11545,31 +11657,22 @@ function initApp() {
                     <p style="font-size:0.8rem; margin-top:4px;">Try searching for another keyword or select a different category.</p>
                 </div>
             `;
-            if (window.lucide) window.lucide.createIcons();
+            if (window.lucide) window.lucide.createIcons({ root: grid });
             return;
         }
         
+        const storeInvMap = getStoreInventoryStockMap(getPOSStore());
+        const cartMap = new Map();
+        posCart.forEach(item => {
+            if (!item.modifiers || item.modifiers.length === 0) {
+                cartMap.set(item.productId, item);
+            }
+        });
+
         let cardsHtml = '';
         filtered.forEach(p => {
             const vegClass = p.isVeg ? 'veg' : 'non-veg';
-            
-            let displayStock = (p.stock !== undefined && p.stock !== null && p.stock > 0) ? p.stock : 100;
-            if (p.ingredients && Array.isArray(p.ingredients) && p.ingredients.length > 0) {
-                let minAvailable = Infinity;
-                let validInventoryCount = 0;
-                p.ingredients.forEach(ing => {
-                    const inv = inventory.find(i => (i.label||'').toLowerCase() === (ing.name||'').toLowerCase() && i.store === getPOSStore());
-                    if (inv && inv.stock > 0) {
-                        validInventoryCount++;
-                        const portionAvailable = Math.floor(inv.stock / (ing.qty || 1));
-                        if (portionAvailable < minAvailable) minAvailable = portionAvailable;
-                    }
-                });
-                if (validInventoryCount === p.ingredients.length && minAvailable !== Infinity && minAvailable > 0) {
-                    displayStock = minAvailable;
-                }
-            }
-            
+            const displayStock = computeProductDisplayStock(p, storeInvMap);
             const isLowStock = displayStock > 0 && displayStock <= 5;
             const isOutOfStock = displayStock === 0;
             
@@ -11582,30 +11685,13 @@ function initApp() {
                 stockBadgeHtml = `<span class="tile-stock-badge in-stock">${displayStock} Available</span>`;
             }
 
-            const cartItem = posCart.find(item => item.productId === p.id && (!item.modifiers || item.modifiers.length === 0));
-            
-            let actionControlHtml = '';
-            if (cartItem) {
-                actionControlHtml = `
-                    <div class="tile-qty-selector">
-                        <button type="button" class="tile-qty-btn minus" data-id="${p.id}"><i data-lucide="minus"></i></button>
-                        <span class="tile-qty-val">${cartItem.quantity}</span>
-                        <button type="button" class="tile-qty-btn plus" data-id="${p.id}"><i data-lucide="plus"></i></button>
-                    </div>
-                `;
-            } else {
-                actionControlHtml = `
-                    <button type="button" class="tile-add-btn" data-id="${p.id}" ${isOutOfStock ? 'disabled' : ''}>
-                        <span>Add</span> <i data-lucide="plus"></i>
-                    </button>
-                `;
-            }
-            
+            const cartItem = cartMap.get(p.id);
+            const actionControlHtml = buildTileActionHtml(p.id, cartItem, isOutOfStock);
             const resolvedTileImg = escapeHTML(String(p.image || getClientMenuItemImage(p.name, p.category)));
             cardsHtml += `
                 <div class="pos-product-tile ${isOutOfStock ? 'disabled' : ''}" data-id="${p.id}">
                     <div class="tile-image-container">
-                        <img src="${resolvedTileImg}" class="tile-image" alt="${escapeHTML(p.name || '')}" data-name="${escapeHTML(p.name || '')}" data-cat="${escapeHTML(p.category || '')}" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src=window.getClientMenuItemImage(this.dataset.name||'',this.dataset.cat||'');}">
+                        <img src="${resolvedTileImg}" loading="lazy" decoding="async" class="tile-image" alt="${escapeHTML(p.name || '')}" data-name="${escapeHTML(p.name || '')}" data-cat="${escapeHTML(p.category || '')}" onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src=window.getClientMenuItemImage(this.dataset.name||'',this.dataset.cat||'');}">
                     </div>
                     
                     <div class="tile-content">
@@ -11631,7 +11717,7 @@ function initApp() {
             `;
         });
         grid.innerHTML = cardsHtml;
-        if (window.lucide) window.lucide.createIcons();
+        if (window.lucide) window.lucide.createIcons({ root: grid });
     }
 
     function isWaterBottleItem(item) {
@@ -11710,7 +11796,7 @@ function initApp() {
             document.getElementById("posGrandTotal").textContent = '₹0.00';
             const dockTotal = document.getElementById("dockGrandTotal");
             if (dockTotal) dockTotal.textContent = '₹0.00';
-            if (window.lucide) window.lucide.createIcons();
+            if (window.lucide) window.lucide.createIcons({ root: cartList });
             return;
         }
         
@@ -11729,7 +11815,7 @@ function initApp() {
             const itemSubtotal = itemPrice * item.quantity;
             
             const product = posProducts.find(p => p.id === item.productId) || {};
-            const imgUrl = product.image || 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=100&auto=format&fit=crop&q=60';
+            const imgUrl = product.image || getClientMenuItemImage(item.productName || '', product.category || '');
             
             const modsText = item.modifiers && item.modifiers.length > 0 
                 ? item.modifiers.map(m => `<span class="cart-mod-tag">+ ${m}</span>`).join('')
@@ -11739,7 +11825,7 @@ function initApp() {
             listHtml += `
                 <div class="cart-item-row-new ${isSelectedClass}" data-index="${index}">
                     <div class="cart-item-main-row">
-                        <img src="${imgUrl}" class="cart-item-thumb-new" alt="${item.productName}">
+                        <img src="${imgUrl}" loading="lazy" decoding="async" class="cart-item-thumb-new" alt="${item.productName}">
                         
                         <div class="cart-item-desc-new">
                             <span class="cart-item-title-new">${item.productName}</span>
@@ -11772,7 +11858,7 @@ function initApp() {
         });
         
         cartList.innerHTML = listHtml;
-        if (window.lucide) window.lucide.createIcons();
+        if (window.lucide) window.lucide.createIcons({ root: cartList });
         
         const tax = 0;
         const serviceCharge = 0;
@@ -12026,13 +12112,18 @@ function initApp() {
             sidebarBtn.dataset.listenerBound = "true";
             sidebarBtn.addEventListener("click", () => {
                 document.body.classList.toggle("sidebar-collapsed");
-                const icon = sidebarBtn.querySelector("i");
-                if (document.body.classList.contains("sidebar-collapsed")) {
-                    icon.setAttribute("data-lucide", "chevron-right");
-                } else {
-                    icon.setAttribute("data-lucide", "chevron-left");
+                const icon = sidebarBtn.querySelector("i, svg");
+                if (icon) {
+                    const nextIcon = document.body.classList.contains("sidebar-collapsed") ? "chevron-right" : "chevron-left";
+                    if (icon.tagName.toLowerCase() === 'svg') {
+                        const fresh = document.createElement('i');
+                        fresh.setAttribute('data-lucide', nextIcon);
+                        icon.replaceWith(fresh);
+                    } else {
+                        icon.setAttribute("data-lucide", nextIcon);
+                    }
+                    if (window.lucide) window.lucide.createIcons({ root: sidebarBtn });
                 }
-                if (window.lucide) window.lucide.createIcons();
             });
         }
 
@@ -12175,7 +12266,7 @@ function initApp() {
                     const idx = posCart.findIndex(item => item.productId === pid && (!item.modifiers || item.modifiers.length === 0));
                     if (idx !== -1) {
                         posCart[idx].quantity++;
-                        syncCartStateAndUI();
+                        syncCartStateAndUI(pid);
                     }
                     return;
                 }
@@ -12189,7 +12280,7 @@ function initApp() {
                         } else {
                             posCart.splice(idx, 1);
                         }
-                        syncCartStateAndUI();
+                        syncCartStateAndUI(pid);
                     }
                     return;
                 }
