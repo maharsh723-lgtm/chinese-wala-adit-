@@ -11582,9 +11582,6 @@ function initApp() {
                 stockBadgeHtml = `<span class="tile-stock-badge in-stock">${displayStock} Available</span>`;
             }
 
-            const rating = ((p.price % 0.7) + 4.2).toFixed(1);
-            const prepTime = Math.round((p.price % 10) + 8);
-            
             const cartItem = posCart.find(item => item.productId === p.id && (!item.modifiers || item.modifiers.length === 0));
             
             let actionControlHtml = '';
@@ -11613,11 +11610,6 @@ function initApp() {
                         
                         <div class="tile-top-badges">
                             <span class="tile-category-tag">${p.category}</span>
-                        </div>
-                        
-                        <div class="tile-bottom-meta">
-                            <span class="meta-item"><i data-lucide="star" style="fill:currentColor;"></i> ${rating}</span>
-                            <span class="meta-item"><i data-lucide="clock"></i> ${prepTime}m</span>
                         </div>
                     </div>
                     
