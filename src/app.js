@@ -9531,7 +9531,7 @@ function initApp() {
         const monthVal = document.getElementById("reconFilterMonthSelect").value;
         const outletVal = document.getElementById("reconFilterOutletSelect").value;
         const employeeVal = document.getElementById("reconFilterEmployeeSelect").value;
-        const searchVal = document.getElementById("reconSearchInput").value.toLowerCase();
+        const searchVal = document.getElementById("cashReconSearchInput").value.toLowerCase();
 
         let filtered = posReconciliations.filter(r => {
             if (dateVal && r.date !== dateVal) return false;
@@ -9884,7 +9884,7 @@ function initApp() {
         });
 
         // Search text filter
-        const searchInput = document.getElementById("reconSearchInput");
+        const searchInput = document.getElementById("cashReconSearchInput");
         if (searchInput && !searchInput.dataset.listenerBound) {
             searchInput.dataset.listenerBound = "true";
             searchInput.addEventListener("input", () => {

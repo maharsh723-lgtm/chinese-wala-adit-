@@ -49,8 +49,8 @@ function _initThisModule() {
     // Toggle custom date range view
     const dateFilterSelect = document.getElementById("plDateFilterSelect");
     const customDateRangePicker = document.getElementById("plCustomDateRangePicker");
-    const plStartDate = document.getElementById("plStartDate");
-    const plEndDate = document.getElementById("plEndDate");
+    const plStartDate = document.getElementById("plDashStartDate");
+    const plEndDate = document.getElementById("plDashEndDate");
     const plBranchSelect = document.getElementById("plBranchSelect");
 
     const todayStr = new Date().toISOString().split('T')[0];
