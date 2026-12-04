@@ -16652,19 +16652,35 @@ function initApp() {
     // Keyboard shortcuts
     window.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
-            const mMod = document.getElementById("modalPOSModifiers"); if (mMod) mMod.style.display = "none";
-            const mCust = document.getElementById("modalPOSCreateCustomer"); if (mCust) mCust.style.display = "none";
-            const mInv = document.getElementById("modalPOSInvoice"); if (mInv) mInv.style.display = "none";
-            const mHeld = document.getElementById("modalPOSHeldOrders"); if (mHeld) mHeld.style.display = "none";
-            const selectPaymentModal = document.getElementById("modalPOSSelectPayment");
-            if (selectPaymentModal) selectPaymentModal.style.display = "none";
-            const qrModal = document.getElementById("modalPOSQRPayment");
-            if (qrModal) qrModal.style.display = "none";
+            const modalIds = [
+                "modalPOSModifiers",
+                "modalPOSCreateCustomer",
+                "modalPOSInvoice",
+                "modalPOSHeldOrders",
+                "modalPOSSelectPayment",
+                "modalPOSQRPayment"
+            ];
+            let hadOpenModal = false;
+            modalIds.forEach(id => {
+                const el = document.getElementById(id);
+                if (el && getComputedStyle(el).display !== "none") hadOpenModal = true;
+                if (el) el.style.display = "none";
+            });
             const catMenu = document.getElementById("posCategoryDropdownMenu");
+            if (catMenu && getComputedStyle(catMenu).display !== "none") hadOpenModal = true;
             if (catMenu) catMenu.style.display = "none";
             const catChev = document.getElementById("allItemsDropdownChevron");
             if (catChev) catChev.style.transform = "rotate(0deg)";
             window._pendingFinalizeContext = null;
+
+            if (!hadOpenModal && currentActiveScreen === "billing") {
+                const searchInput = document.getElementById("posProductSearch");
+                if (searchInput && searchInput.value) {
+                    searchInput.value = "";
+                    renderPosProductsList();
+                    searchInput.blur();
+                }
+            }
             return;
         }
         if (currentActiveScreen !== 'billing') return;
@@ -16696,6 +16712,31 @@ function initApp() {
         } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
             e.preventDefault();
             document.getElementById("btnOpenDrawer")?.click();
+        } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && e.key && e.key.length === 1 && /\S/.test(e.key)) {
+            const active = document.activeElement;
+            const tag = active ? active.tagName : "";
+            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active?.isContentEditable) return;
+
+            const hasOpenOverlay = Array.from(document.querySelectorAll(".modal-overlay, #login-overlay"))
+                .some(el => getComputedStyle(el).display !== "none")
+                || document.getElementById("notificationDrawer")?.classList.contains("open");
+            if (hasOpenOverlay) return;
+
+            const searchInput = document.getElementById("posProductSearch");
+            if (!searchInput) return;
+
+            e.preventDefault();
+            searchInput.value = `${searchInput.value || ""}${e.key}`;
+            try {
+                searchInput.focus({ preventScroll: true });
+            } catch {
+                searchInput.focus();
+            }
+            if (typeof searchInput.setSelectionRange === "function") {
+                const len = searchInput.value.length;
+                searchInput.setSelectionRange(len, len);
+            }
+            searchInput.dispatchEvent(new Event("input", { bubbles: true }));
         }
     });
 
