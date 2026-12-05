@@ -140,6 +140,9 @@ async function run() {
     await cdp.connect();
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `window.__cspViolations = []; document.addEventListener('securitypolicyviolation', (e) => { window.__cspViolations.push({ directive: e.violatedDirective, blockedURI: e.blockedURI }); });`
+    });
 
     const exceptions = [];
     // Navigate unauthenticated to POS app
@@ -227,7 +230,9 @@ async function run() {
         exceptions.push(ev.params?.exceptionDetails?.text || 'exception');
       }
     }
+    const cspViolations = (await cdp.eval(`window.__cspViolations || []`)) || [];
     assert.strictEqual(exceptions.length, 0, 'Unexpected runtime exceptions: ' + exceptions.join('; '));
+    assert.strictEqual(cspViolations.length, 0, 'Unexpected CSP violations: ' + JSON.stringify(cspViolations));
 
     console.log(JSON.stringify({
       status: 'PASS',
@@ -239,7 +244,8 @@ async function run() {
         menuCardsLoaded: menuCardsCount,
         httpOnlyReloadPersisted: reloadOverlay === 'none',
         logoutRestoredLoginAcrossReload: postLogoutReloadOverlay === 'flex',
-        runtimeExceptions: exceptions.length
+        runtimeExceptions: exceptions.length,
+        cspViolations: cspViolations.length
       }
     }, null, 2));
   } finally {

@@ -31,7 +31,7 @@ env/
 deploy_vps.cjs
 tunnel_url.txt
 
-# Databases and Backups (never track runtime DBs or dumps)
+# Backups, Private Handbooks, Spreadsheets & Source Docs (never expose in public webroot or Git)
 *.db
 *.db-shm
 *.db-wal
@@ -40,14 +40,34 @@ tunnel_url.txt
 *.sqlite-shm
 *.sqlite-wal
 *.sql.bak
+*.xlsx
+*.docx
+handbook_extracted.txt
+public/handbook/
+dist/handbook/
+storage/
 backups/
 vps_backups/
 docs_and_backups/
+encrypted_backups/
 
-# Local Ad-Hoc Scratch & Legacy Test Scripts
+# Local Ad-Hoc Scratch, Legacy Setup & Debug Scripts
 scratch/
-test_login.cjs
-test_login2.cjs
+tools/setup.sh
+tools/check_logs.cjs
+tools/fetch_logs.cjs
+tools/inspect_db.cjs
+test_*.cjs
+test_*.js
+fix_*.cjs
+patch*.cjs
+update_*.cjs
+clean_text.cjs
+clear_*.cjs
+copy_images.cjs
+replace_*.cjs
+replicate_stores.cjs
+seed_*.cjs
 
 # IDEs, Editors, and OS files
 .idea/

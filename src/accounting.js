@@ -229,6 +229,16 @@ function _initThisModule() {
         });
     }
 
+    function escapeHTML(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
+    }
+
     // Get list of standard accounts
     const STANDARD_ACCOUNTS = [
         "Cash", "HDFC Bank", "ICICI Bank", "SBI Bank", "Accounts Receivable",
@@ -284,7 +294,7 @@ function _initThisModule() {
         row.style.alignItems = "center";
         row.style.marginBottom = "8px";
 
-        let acctOptions = STANDARD_ACCOUNTS.map(a => `<option value="${a}">${a}</option>`).join('');
+        let acctOptions = STANDARD_ACCOUNTS.map(a => `<option value="${escapeHTML(a)}">${escapeHTML(a)}</option>`).join('');
 
         row.innerHTML = `
             <select class="saas-select journal-acct" style="width:100%;">
@@ -364,7 +374,7 @@ function _initThisModule() {
         tx.lines.forEach(l => {
             const row = document.createElement("tr");
             row.innerHTML = `
-                <td>${l.account}</td>
+                <td>${escapeHTML(l.account)}</td>
                 <td style="text-align:right;">${l.debit > 0 ? formatCurrency(l.debit) : "-"}</td>
                 <td style="text-align:right;">${l.credit > 0 ? formatCurrency(l.credit) : "-"}</td>
             `;
@@ -417,19 +427,25 @@ function _initThisModule() {
 
             const row = document.createElement("tr");
             row.innerHTML = `
-                <td>${t.date}</td>
-                <td><span class="pill-badge pill-badge-secondary">${t.voucherNo || t.chequeRef || 'JV'}</span></td>
-                <td>${t.description}</td>
+                <td>${escapeHTML(t.date)}</td>
+                <td><span class="pill-badge pill-badge-secondary">${escapeHTML(t.voucherNo || t.chequeRef || 'JV')}</span></td>
+                <td>${escapeHTML(t.description)}</td>
                 <td style="text-align:right; font-weight:700;">${formatCurrency(totalDeb)}</td>
                 <td style="text-align:right; font-weight:700;">${formatCurrency(totalCred)}</td>
                 <td style="text-align:center;">
-                    <button class="saas-btn saas-btn-secondary" style="padding:4px 8px; font-size:0.75rem;" onclick="window.viewJournalDetails('${t.id}')">
+                    <button type="button" class="saas-btn saas-btn-secondary js-view-journal-btn" data-journal-id="${escapeHTML(t.id)}" style="padding:4px 8px; font-size:0.75rem;">
                         <i data-lucide="eye" style="width:12px; height:12px; display:inline-block; vertical-align:middle;"></i> View
                     </button>
                 </td>
             `;
             tbody.appendChild(row);
         });
+        tbody.onclick = (ev) => {
+            const btn = ev.target && ev.target.closest ? ev.target.closest('.js-view-journal-btn') : null;
+            if (btn && btn.dataset && btn.dataset.journalId && window.viewJournalDetails) {
+                window.viewJournalDetails(btn.dataset.journalId);
+            }
+        };
 
         if (window.lucide) window.lucide.createIcons();
     }
@@ -512,9 +528,9 @@ function _initThisModule() {
         tableRows.reverse().forEach(r => {
             const tr = document.createElement("tr");
             tr.innerHTML = `
-                <td>${r.date}</td>
-                <td><span class="pill-badge pill-badge-secondary">${r.voucherNo}</span></td>
-                <td>${r.description}</td>
+                <td>${escapeHTML(r.date)}</td>
+                <td><span class="pill-badge pill-badge-secondary">${escapeHTML(r.voucherNo)}</span></td>
+                <td>${escapeHTML(r.description)}</td>
                 <td style="text-align:right; color:var(--success); font-weight:700;">${r.debit > 0 ? formatCurrency(r.debit) : "-"}</td>
                 <td style="text-align:right; color:var(--danger); font-weight:700;">${r.credit > 0 ? formatCurrency(r.credit) : "-"}</td>
                 <td style="text-align:right; font-weight:700;">${formatCurrency(r.runningBal)}</td>
@@ -599,9 +615,9 @@ function _initThisModule() {
         tableRows.reverse().forEach(r => {
             const tr = document.createElement("tr");
             tr.innerHTML = `
-                <td>${r.date}</td>
-                <td><span class="pill-badge pill-badge-secondary">${r.chequeRef}</span></td>
-                <td>${r.description}</td>
+                <td>${escapeHTML(r.date)}</td>
+                <td><span class="pill-badge pill-badge-secondary">${escapeHTML(r.chequeRef)}</span></td>
+                <td>${escapeHTML(r.description)}</td>
                 <td style="text-align:right; color:var(--success); font-weight:700;">${r.debit > 0 ? formatCurrency(r.debit) : "-"}</td>
                 <td style="text-align:right; color:var(--danger); font-weight:700;">${r.credit > 0 ? formatCurrency(r.credit) : "-"}</td>
                 <td style="text-align:right; font-weight:700;">${formatCurrency(r.runningBal)}</td>
@@ -661,7 +677,7 @@ function _initThisModule() {
 
             const tr = document.createElement("tr");
             tr.innerHTML = `
-                <td style="font-weight:700; color:var(--text-primary);">${acct}</td>
+                <td style="font-weight:700; color:var(--text-primary);">${escapeHTML(acct)}</td>
                 <td style="text-align:right; font-weight:700;">${finalDeb > 0 ? formatCurrency(finalDeb) : "-"}</td>
                 <td style="text-align:right; font-weight:700;">${finalCred > 0 ? formatCurrency(finalCred) : "-"}</td>
             `;
@@ -745,7 +761,7 @@ function _initThisModule() {
             sumAssets += bal;
             tAssets.innerHTML += `
                 <tr>
-                    <td>${a}</td>
+                    <td>${escapeHTML(a)}</td>
                     <td style="text-align:right; font-weight:700;">${formatCurrency(bal)}</td>
                 </tr>
             `;
@@ -767,7 +783,7 @@ function _initThisModule() {
             sumLiab += bal;
             tLiab.innerHTML += `
                 <tr>
-                    <td>${l}</td>
+                    <td>${escapeHTML(l)}</td>
                     <td style="text-align:right; font-weight:700;">${formatCurrency(bal)}</td>
                 </tr>
             `;
@@ -789,7 +805,7 @@ function _initThisModule() {
             sumEquity += bal;
             tEquity.innerHTML += `
                 <tr>
-                    <td>${e}</td>
+                    <td>${escapeHTML(e)}</td>
                     <td style="text-align:right; font-weight:700;">${formatCurrency(bal)}</td>
                 </tr>
             `;
@@ -1063,16 +1079,16 @@ function _initThisModule() {
 
             const tr = document.createElement("tr");
             tr.innerHTML = `
-                <td style="font-weight:700; color:var(--text-primary);">${inv.partyName}</td>
-                <td><span class="pill-badge pill-badge-secondary">${inv.invoiceRef}</span></td>
+                <td style="font-weight:700; color:var(--text-primary);">${escapeHTML(inv.partyName)}</td>
+                <td><span class="pill-badge pill-badge-secondary">${escapeHTML(inv.invoiceRef)}</span></td>
                 <td style="text-align:right; font-weight:700;">${formatCurrency(inv.amount)}</td>
                 <td style="text-align:right; font-weight:700; color:${inv.outstanding > 0 ? 'var(--orange-primary)' : 'var(--success)'};">${formatCurrency(inv.outstanding)}</td>
-                <td>${inv.dueDate}</td>
+                <td>${escapeHTML(inv.dueDate)}</td>
                 <td style="font-weight:700; color:${daysOverdue > 0 ? 'var(--danger)' : 'var(--text-secondary)'};">${daysOverdue > 0 ? `${daysOverdue} days` : "-"}</td>
-                <td><span class="pill-badge ${statusClass}">${inv.status}</span></td>
+                <td><span class="pill-badge ${statusClass}">${escapeHTML(inv.status)}</span></td>
                 <td style="text-align:center;">
                     ${inv.outstanding > 0 ? `
-                        <button class="saas-btn saas-btn-primary" style="padding:4px 8px; font-size:0.75rem;" onclick="window.promptRecordPayment('AR', '${inv.id}', '${inv.partyName}', ${inv.outstanding})">
+                        <button type="button" class="saas-btn saas-btn-primary js-record-pmt-btn" data-pmt-type="AR" data-item-id="${escapeHTML(inv.id)}" data-party-name="${escapeHTML(inv.partyName)}" data-outstanding="${Number(inv.outstanding) || 0}" style="padding:4px 8px; font-size:0.75rem;">
                             Record Payment
                         </button>
                     ` : `
@@ -1082,6 +1098,12 @@ function _initThisModule() {
             `;
             tbody.appendChild(tr);
         });
+        tbody.onclick = (ev) => {
+            const btn = ev.target && ev.target.closest ? ev.target.closest('.js-record-pmt-btn') : null;
+            if (btn && btn.dataset && window.promptRecordPayment) {
+                window.promptRecordPayment(btn.dataset.pmtType, btn.dataset.itemId, btn.dataset.partyName, Number(btn.dataset.outstanding || 0));
+            }
+        };
 
         // Set KPIs
         document.getElementById("ar-kpi-outstanding").textContent = formatCurrency(totalOutstanding);
@@ -1145,16 +1167,16 @@ function _initThisModule() {
 
             const tr = document.createElement("tr");
             tr.innerHTML = `
-                <td style="font-weight:700; color:var(--text-primary);">${bill.vendorName}</td>
-                <td><span class="pill-badge pill-badge-secondary">${bill.billRef}</span></td>
+                <td style="font-weight:700; color:var(--text-primary);">${escapeHTML(bill.vendorName)}</td>
+                <td><span class="pill-badge pill-badge-secondary">${escapeHTML(bill.billRef)}</span></td>
                 <td style="text-align:right; font-weight:700;">${formatCurrency(bill.amount)}</td>
                 <td style="text-align:right; font-weight:700; color:${bill.outstanding > 0 ? 'var(--orange-primary)' : 'var(--success)'};">${formatCurrency(bill.outstanding)}</td>
-                <td>${bill.dueDate}</td>
+                <td>${escapeHTML(bill.dueDate)}</td>
                 <td style="font-weight:700; color:${daysOverdue > 0 ? 'var(--danger)' : 'var(--text-secondary)'};">${daysOverdue > 0 ? `${daysOverdue} days` : "-"}</td>
-                <td><span class="pill-badge ${statusClass}">${bill.status}</span></td>
+                <td><span class="pill-badge ${statusClass}">${escapeHTML(bill.status)}</span></td>
                 <td style="text-align:center;">
                     ${bill.outstanding > 0 ? `
-                        <button class="saas-btn saas-btn-primary" style="padding:4px 8px; font-size:0.75rem;" onclick="window.promptRecordPayment('AP', '${bill.id}', '${bill.vendorName}', ${bill.outstanding})">
+                        <button type="button" class="saas-btn saas-btn-primary js-record-pmt-btn" data-pmt-type="AP" data-item-id="${escapeHTML(bill.id)}" data-party-name="${escapeHTML(bill.vendorName)}" data-outstanding="${Number(bill.outstanding) || 0}" style="padding:4px 8px; font-size:0.75rem;">
                             Pay Supplier
                         </button>
                     ` : `
@@ -1164,6 +1186,12 @@ function _initThisModule() {
             `;
             tbody.appendChild(tr);
         });
+        tbody.onclick = (ev) => {
+            const btn = ev.target && ev.target.closest ? ev.target.closest('.js-record-pmt-btn') : null;
+            if (btn && btn.dataset && window.promptRecordPayment) {
+                window.promptRecordPayment(btn.dataset.pmtType, btn.dataset.itemId, btn.dataset.partyName, Number(btn.dataset.outstanding || 0));
+            }
+        };
 
         // Set KPIs
         document.getElementById("ap-kpi-payable").textContent = formatCurrency(totalPayable);

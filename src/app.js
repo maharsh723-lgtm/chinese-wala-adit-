@@ -2253,8 +2253,8 @@ function initApp() {
             div.style.borderLeft = "4px solid var(--danger)";
             div.innerHTML = `
                 <div style="font-size:0.75rem;">
-                    <div style="font-weight:700;">${item.label}</div>
-                    <div style="color:var(--text-tertiary);">${item.stock} ${item.unit} left (Reorder: ${item.reorder})</div>
+                    <div style="font-weight:700;">${escapeHTML(item.label)}</div>
+                    <div style="color:var(--text-tertiary);">${Number(item.stock) || 0} ${escapeHTML(item.unit)} left (Reorder: ${Number(item.reorder) || 0})</div>
                 </div>
             `;
             widget.appendChild(div);
@@ -2287,8 +2287,8 @@ function initApp() {
             row.style.padding = "6px 0";
             row.style.borderBottom = "1px dashed rgba(46, 35, 31, 0.05)";
             row.innerHTML = `
-                <span style="font-weight: 700; color: var(--pos-espresso);">${index + 1}. ${item.productName}</span>
-                <span style="color: var(--text-secondary); font-weight: 600;">${item.qty} units</span>
+                <span style="font-weight: 700; color: var(--pos-espresso);">${index + 1}. ${escapeHTML(item.productName)}</span>
+                <span style="color: var(--text-secondary); font-weight: 600;">${Number(item.qty) || 0} units</span>
             `;
             widget.appendChild(row);
         });
@@ -2338,8 +2338,8 @@ function initApp() {
                     row.style.padding = "4px 0";
                     row.style.borderBottom = "1px dashed rgba(46, 35, 31, 0.04)";
                     row.innerHTML = `
-                        <span style="font-weight: 700; color: var(--pos-espresso); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: 140px;">${index + 1}. ${item.productName}</span>
-                        <span style="color: var(--text-secondary); font-weight: 600; flex-shrink: 0;">${item.qty} units</span>
+                        <span style="font-weight: 700; color: var(--pos-espresso); text-overflow: ellipsis; overflow: hidden; white-space: nowrap; max-width: 140px;">${index + 1}. ${escapeHTML(item.productName)}</span>
+                        <span style="color: var(--text-secondary); font-weight: 600; flex-shrink: 0;">${Number(item.qty) || 0} units</span>
                     `;
                     branchCol.appendChild(row);
                 });
@@ -2503,8 +2503,8 @@ function initApp() {
                     <div class="checklist-item ${isChecked ? 'checked' : ''}" style="${itemStyle}">
                         <div class="checklist-checkbox-box btn-toggle-checkbox" data-index="${idx}">${isChecked ? '\u2713' : ''}</div>
                         <div class="btn-toggle-checkbox" data-index="${idx}" style="flex:1; padding-right:12px;">
-                            <div class="checklist-item-title">${task.title}</div>
-                            <div class="checklist-item-meta">${task.desc}</div>
+                            <div class="checklist-item-title">${escapeHTML(task.title)}</div>
+                            <div class="checklist-item-meta">${escapeHTML(task.desc)}</div>
                         </div>
                         ${actionBlockHTML}
                     </div>
@@ -10051,18 +10051,21 @@ function initApp() {
         r.auditLogs.forEach(log => {
             logsHtml += `
                 <div class="audit-log-item">
-                    <span class="audit-log-text">${log.text} (${log.user})</span>
-                    <span class="audit-log-time">${log.time}</span>
+                    <span class="audit-log-text">${escapeHTML(log.text)} (${escapeHTML(log.user)})</span>
+                    <span class="audit-log-time">${escapeHTML(log.time)}</span>
                 </div>
             `;
         });
         logsContainer.innerHTML = logsHtml;
 
-        // Setup bank slip preview
+        // Setup bank slip preview (validate image URL scheme before DOM injection)
         const slipPreview = document.getElementById("reconSlipPreviewBox");
         const viewSlipBtn = document.getElementById("btnReconViewSlipLarge");
-        if (r.bankSlipUrl) {
-            slipPreview.innerHTML = `<img src="${r.bankSlipUrl}" alt="Bank Deposit Slip">`;
+        const safeSlipUrl = r.bankSlipUrl && (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(String(r.bankSlipUrl)) || /^\//.test(String(r.bankSlipUrl)))
+            ? escapeHTML(String(r.bankSlipUrl))
+            : null;
+        if (safeSlipUrl) {
+            slipPreview.innerHTML = `<img src="${safeSlipUrl}" alt="Bank Deposit Slip">`;
             viewSlipBtn.style.display = 'inline-flex';
         } else {
             slipPreview.innerHTML = `<i data-lucide="image" class="placeholder-icon"></i><span>No bank deposit slip uploaded</span>`;

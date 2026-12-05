@@ -638,7 +638,9 @@ async function run() {
       const cfg = await httpReq(baseUrl, '/api/config');
       assert.strictEqual(cfg.status, 200);
       assert.strictEqual(cfg.headers['x-content-type-options'], 'nosniff');
-      assert.strictEqual(cfg.headers['x-frame-options'], 'SAMEORIGIN');
+      assert.strictEqual(cfg.headers['x-frame-options'], 'DENY');
+      assert.strictEqual(cfg.headers['x-robots-tag'], 'noindex, nofollow, noarchive');
+      assert.ok(cfg.headers['content-security-policy']);
       assert.ok(!cfg.headers['x-powered-by'], 'x-powered-by must be disabled');
 
       // Server-side price integrity + valid Cashier POS workflow

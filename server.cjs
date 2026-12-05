@@ -25,10 +25,15 @@ const {
   normalizeRoleKey
 } = require('./lib/security/rbac.js');
 const {
+  clampOrderTotals,
+  filterCustomersForUser,
   filterEmployeesMapForUser,
   filterRowsByUserBranch,
   getSecurityHeaders,
+  isSuspiciousProbePath,
   sanitizeEmployeePublicProfile,
+  sanitizeSpreadsheetCell,
+  validateCsrfRequest,
   validateSafePdfUpload,
   verifyAggregatorWebhookRequest,
   verifyImageMagicBytes,
@@ -41,10 +46,14 @@ const {
   authenticateHttpRequest,
   bootstrapInitialOwner,
   changeUserPassword,
+  checkIdempotencyRecord,
   enrollTotpMfa,
+  extractIdempotencyKey,
   loginWithPassword,
   logoutAuthSession,
+  recordScannerProbeAbuse,
   refreshAuthSession,
+  saveIdempotencyRecord,
   verifyAndActivateTotpMfa
 } = require('./lib/security/sessionEngine.js');
 const XLSX = require('xlsx');
@@ -166,10 +175,11 @@ app.use((req, res, next) => {
   } else if (origin && req.method === 'OPTIONS') {
     return res.status(403).end();
   }
-  res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Store-Name, X-Bootstrap-Token');
+  res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Store-Name, X-Bootstrap-Token, X-CSRF-Token, Idempotency-Key');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
 
-  const secHeaders = getSecurityHeaders({ isHttps: isSecureRequest(req) });
+  const isApi = String(req.path || '').startsWith('/api');
+  const secHeaders = getSecurityHeaders({ isHttps: isSecureRequest(req), isApi });
   for (const [k, v] of Object.entries(secHeaders)) {
     res.setHeader(k, v);
   }
@@ -177,20 +187,36 @@ app.use((req, res, next) => {
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
   }
+
+  const csrfRes = validateCsrfRequest({
+    method: req.method,
+    pathname: req.path,
+    headers: req.headers,
+    allowedOrigins: ALLOWED_ORIGINS
+  });
+  if (!csrfRes.ok) {
+    appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      action: 'CSRF_BLOCKED',
+      resourceType: 'api',
+      resourceId: req.path,
+      result: 'DENY',
+      details: { method: req.method, reason: csrfRes.error },
+      ip: resolveClientIp(req)
+    }).catch(() => {});
+    return res.status(csrfRes.status || 403).json({ error: csrfRes.error });
+  }
   next();
 });
 
-// Block sensitive repo/hidden/database paths unconditionally on static handler
+// Block sensitive repo/hidden/database/scanner paths unconditionally on static handler
 app.use((req, res, next) => {
-  const p = String(req.path || '').toLowerCase();
-  if (
-    p.includes('/.') ||
-    p.startsWith('/env') ||
-    p.startsWith('/vps_backups') ||
-    p.startsWith('/docs_and_backups') ||
-    p.startsWith('/handbook') ||
-    /\.(db|db-wal|db-shm|sqlite|env|cjs|bak|pem|key|sql)$/.test(p)
-  ) {
+  if (isSuspiciousProbePath(req.path)) {
+    recordScannerProbeAbuse({
+      dbAdapter: sqliteDbAdapter,
+      ip: resolveClientIp(req),
+      pathname: req.path
+    }).catch(() => {});
     return res.status(403).json({ error: 'Access denied.' });
   }
   next();
@@ -318,7 +344,9 @@ app.get('/api/state', authenticateToken, (req, res) => {
     const productSales = filterRowsByUserBranch(db.prepare('SELECT * FROM product_sales ORDER BY date DESC LIMIT 1500').all(), req.user, 'store');
     const posProducts = db.prepare('SELECT * FROM pos_products').all();
     const posModifiers = db.prepare('SELECT * FROM pos_modifiers').all();
-    const posCustomers = canReadCustomers ? db.prepare('SELECT * FROM pos_customers').all() : [];
+    const posCustomers = canReadCustomers
+      ? filterCustomersForUser(db.prepare('SELECT * FROM pos_customers').all(), hasPermission(req.user, PERMISSIONS.CUSTOMER_PII_FULL))
+      : [];
     const posTables = filterRowsByUserBranch(db.prepare('SELECT * FROM pos_tables').all(), req.user, 'store');
     const posCoupons = db.prepare('SELECT * FROM pos_coupons').all();
     const posOrders = filterRowsByUserBranch(db.prepare('SELECT * FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000').all(), req.user, 'store');
@@ -800,8 +828,9 @@ app.post('/api/inventory/upload-excel', authenticateToken, upload.single('file')
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    // Parse subsequent data rows
-    for (let r = headerRowIdx + 1; r < rows.length; r++) {
+    // Parse subsequent data rows (bounded to prevent spreadsheet billion-laughs/DoS memory exhaustion)
+    const maxRows = Math.min(rows.length, 5000);
+    for (let r = headerRowIdx + 1; r < maxRows; r++) {
       const row = rows[r];
       if (!row || row.length === 0) continue;
 
@@ -1607,9 +1636,9 @@ app.get('/api/export/excel', authenticateToken, (req, res) => {
     }
 
     const headers = [
-      ["NOIRE ATELIER CAFE - P&L FINANCIAL REPORT"],
-      [`Branch: ${data.activeBranch}`],
-      [`Period: ${data.dateFilter} (${data.startDate} to ${data.endDate})`],
+      ["CHINESE WALA - P&L FINANCIAL REPORT"],
+      [sanitizeSpreadsheetCell(`Branch: ${data.activeBranch}`)],
+      [sanitizeSpreadsheetCell(`Period: ${data.dateFilter} (${data.startDate} to ${data.endDate})`)],
       [`Generated Timestamp: ${new Date().toLocaleString()}`],
       [],
       ["Account Particulars", "Amount (INR)", "% of Net Sales"],
@@ -1627,12 +1656,13 @@ app.get('/api/export/excel', authenticateToken, (req, res) => {
     XLSX.utils.book_append_sheet(wb, ws, "P&L Statement");
     const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 
+    const safeFileBranch = String(data.activeBranch || 'branch').replace(/[^A-Za-z0-9._-]/g, '_');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${data.activeBranch}_PnL_${new Date().toISOString().split('T')[0]}.xlsx"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFileBranch}_PnL_${new Date().toISOString().split('T')[0]}.xlsx"`);
     res.send(buffer);
   } catch (err) {
     console.error('Error generating Excel export:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to generate Excel export.' });
   }
 });
 
@@ -1647,11 +1677,12 @@ app.get('/api/export/csv', authenticateToken, (req, res) => {
       return res.status(400).json({ error: "No data available for export." });
     }
 
+    const csvCell = (val) => `"${String(sanitizeSpreadsheetCell(val)).replace(/"/g, '""')}"`;
     let csvContent = "\ufeff"; // UTF-8 BOM
-    csvContent += `"NOIRE ATELIER - P&L FINANCIAL REPORT"\n`;
-    csvContent += `"Branch:","${data.activeBranch}"\n`;
-    csvContent += `"Period:","${data.dateFilter} (${data.startDate} to ${data.endDate})"\n`;
-    csvContent += `"Generated:","${new Date().toLocaleString()}"\n\n`;
+    csvContent += `"CHINESE WALA - P&L FINANCIAL REPORT"\n`;
+    csvContent += `"Branch:",${csvCell(data.activeBranch)}\n`;
+    csvContent += `"Period:",${csvCell(`${data.dateFilter} (${data.startDate} to ${data.endDate})`)}\n`;
+    csvContent += `"Generated:",${csvCell(new Date().toISOString())}\n\n`;
 
     csvContent += `"Account Particulars","Amount (INR)","% of Net Sales"\n`;
     csvContent += `"Revenue (Gross Sales)",${data.summary.totalSales.toFixed(2)},"${((data.summary.totalSales / Math.max(1, data.netSales)) * 100).toFixed(2)}%"\n`;
@@ -1662,12 +1693,13 @@ app.get('/api/export/csv', authenticateToken, (req, res) => {
     csvContent += `"Less: Operating Expenses (OPEX)",${data.summary.totalExpenses.toFixed(2)},"${((data.summary.totalExpenses / Math.max(1, data.netSales)) * 100).toFixed(2)}%"\n`;
     csvContent += `"Net Profit / Loss",${data.summary.netProfit.toFixed(2)},"${((data.summary.netProfit / Math.max(1, data.netSales)) * 100).toFixed(2)}%"\n`;
 
+    const safeFileBranch = String(data.activeBranch || 'branch').replace(/[^A-Za-z0-9._-]/g, '_');
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${data.activeBranch}_PnL_${new Date().toISOString().split('T')[0]}.csv"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFileBranch}_PnL_${new Date().toISOString().split('T')[0]}.csv"`);
     res.send(csvContent);
   } catch (err) {
     console.error('Error generating CSV export:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to generate CSV export.' });
   }
 });
 
@@ -3556,17 +3588,8 @@ app.get('/api/procurement/reports', authenticateToken, (req, res) => {
   }
 });
 
-// Helper: Fetch QR code image from public API as Buffer
-async function getQrCodeBuffer(dataText) {
-  try {
-    const res = await fetch(`https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(dataText)}`);
-    if (res.ok) {
-      const arrayBuffer = await res.arrayBuffer();
-      return Buffer.from(arrayBuffer);
-    }
-  } catch (e) {
-    console.warn("Failed to fetch QR code image:", e);
-  }
+// Offline PO verification marker (never send proprietary PO metadata to external third-party QR URLs)
+async function getQrCodeBuffer() {
   return null;
 }
 
@@ -3909,7 +3932,7 @@ app.get('/api/training/handbook', authenticateToken, (req, res) => {
         id: hb.id,
         title: hb.title,
         fileName: hb.file_name,
-        fileUrl: hb.file_url,
+        fileUrl: '/api/training/handbook/download',
         fileType: hb.file_type,
         totalPages: hb.total_pages,
         uploadDate: hb.upload_date,
@@ -3925,6 +3948,42 @@ app.get('/api/training/handbook', authenticateToken, (req, res) => {
   }
 });
 
+// Authenticated Handbook PDF Download (private storage only; never exposed in /public)
+app.get('/api/training/handbook/download', authenticateToken, (req, res) => {
+  try {
+    const auth = requirePerm(req, res, PERMISSIONS.TRAINING_READ);
+    if (!auth) return;
+    const hb = db.prepare('SELECT file_name FROM handbook WHERE is_active = 1 ORDER BY upload_date DESC LIMIT 1').get();
+    const targetName = (hb && hb.file_name) || 'badi-katori-handbook.pdf';
+    if (!/^[A-Za-z0-9._-]+\.pdf$/i.test(targetName)) {
+      return res.status(400).json({ error: 'Invalid handbook filename.' });
+    }
+    const searchDirs = [
+      path.join('/tmp', 'handbook'),
+      path.join(__dirname, 'storage', 'private', 'handbook')
+    ];
+    let foundPath = null;
+    for (const dir of searchDirs) {
+      const resolvedBase = path.resolve(dir) + path.sep;
+      const candidatePath = path.resolve(dir, targetName);
+      if (candidatePath.startsWith(resolvedBase) && fs.existsSync(candidatePath)) {
+        foundPath = candidatePath;
+        break;
+      }
+    }
+    if (!foundPath) {
+      return res.status(404).json({ error: 'Handbook PDF file is not available on this server.' });
+    }
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${targetName}"`);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    fs.createReadStream(foundPath).pipe(res);
+  } catch (err) {
+    console.error('Error streaming handbook:', err);
+    res.status(500).json({ error: 'Failed to download handbook PDF.' });
+  }
+});
+
 // 2. Upload Handbook Version (Owner/Admin Only, strict path-traversal & PDF magic-byte containment)
 app.post('/api/training/handbook/upload', authenticateToken, upload.single('file'), async (req, res) => {
   const auth = requirePerm(req, res, PERMISSIONS.TRAINING_ADMIN_WRITE);
@@ -3937,9 +3996,10 @@ app.post('/api/training/handbook/upload', authenticateToken, upload.single('file
   }
 
   try {
-    const handbookDir = isServerlessRuntime
+    const isImmutableFs = Boolean(process.env.VERCEL || process.env.NOW_REGION || process.env.AWS_LAMBDA_FUNCTION_NAME);
+    const handbookDir = isImmutableFs
       ? path.join('/tmp', 'handbook')
-      : path.join(__dirname, 'public', 'handbook');
+      : path.join(__dirname, 'storage', 'private', 'handbook');
     fs.mkdirSync(handbookDir, { recursive: true });
 
     const pathCheck = resolveContainedFilePath(handbookDir, file.originalname, validateSafePdfUpload, file.buffer);
@@ -4032,7 +4092,7 @@ app.post('/api/training/handbook/upload', authenticateToken, upload.single('file
       hbId,
       title,
       pathCheck.safeStoredName,
-      '/handbook/' + pathCheck.safeStoredName,
+      '/api/training/handbook/download',
       'pdf',
       pagesCount,
       new Date().toISOString(),
@@ -5452,15 +5512,7 @@ app.get('/api/pos/customers', authenticateToken, (req, res) => {
     if (!auth) return;
     const canViewFullPii = hasPermission(req.user, PERMISSIONS.CUSTOMER_PII_FULL);
     const customers = db.prepare('SELECT * FROM pos_customers').all();
-    if (canViewFullPii) {
-      return res.json(customers);
-    }
-    res.json(customers.map(c => ({
-      id: c.id,
-      name: c.name,
-      phone: c.phone ? String(c.phone).replace(/.(?=.{4})/g, '*') : null,
-      loyaltyPoints: c.loyaltyPoints || 0
-    })));
+    res.json(filterCustomersForUser(customers, canViewFullPii));
   } catch (err) {
     console.error('Error loading customers:', err);
     res.status(500).json({ error: 'Failed to load customers.' });
@@ -5595,7 +5647,7 @@ function syncOrderItemsToProductSales(store, dateStr, items) {
 }
 
 // POST /api/pos/tables/finalize - Settle active saved order(s) for a table (or orderIds) and release table
-app.post('/api/pos/tables/finalize', authenticateToken, (req, res) => {
+app.post('/api/pos/tables/finalize', authenticateToken, async (req, res) => {
   const {
     tableName = null,
     orderIds = [],
@@ -5608,6 +5660,20 @@ app.post('/api/pos/tables/finalize', authenticateToken, (req, res) => {
   const auth = requirePerm(req, res, PERMISSIONS.ORDER_FINALIZE, requestedStore);
   if (!auth) return;
   const store = auth.store === 'All' ? (requestedStore || 'ADIT CAMPUS') : auth.store;
+
+  const idemKey = extractIdempotencyKey(req.headers);
+  if (idemKey === '') return res.status(400).json({ error: 'Invalid Idempotency-Key header format.' });
+  if (idemKey) {
+    const idem = await checkIdempotencyRecord({
+      dbAdapter: sqliteDbAdapter,
+      idemKey,
+      route: 'POST:/api/pos/tables/finalize',
+      userId: req.user.id,
+      payloadObj: req.body
+    });
+    if (idem.conflict) return res.status(idem.status).json({ error: idem.error });
+    if (idem.hit) return res.status(idem.status).json(idem.body);
+  }
 
   try {
     try { db.exec('ALTER TABLE pos_orders ADD COLUMN settlementId TEXT'); } catch (e) {}
@@ -5714,13 +5780,25 @@ app.post('/api/pos/tables/finalize', authenticateToken, (req, res) => {
       updatedOrders = db.prepare(`SELECT * FROM pos_orders WHERE id IN (${placeholders})`).all(...fIds);
     }
 
-    res.json({
+    const finRespBody = {
       success: true,
       settlementId,
       finalizedOrderIds: activeOrders.map(o => o.id),
       finalizedOrders: updatedOrders,
       tableName: tableName || (activeOrders[0] && activeOrders[0].tableName) || null
-    });
+    };
+    if (idemKey) {
+      await saveIdempotencyRecord({
+        dbAdapter: sqliteDbAdapter,
+        idemKey,
+        route: 'POST:/api/pos/tables/finalize',
+        userId: req.user.id,
+        payloadObj: req.body,
+        status: 200,
+        body: finRespBody
+      });
+    }
+    res.json(finRespBody);
   } catch (err) {
     console.error('Failed to finalize table bill:', err);
     res.status(500).json({ error: err.message });
@@ -5996,9 +6074,9 @@ app.post('/api/item-sales/clear', authenticateToken, async (req, res) => {
   }
 });
 
-app.post('/api/pos/orders', authenticateToken, (req, res) => {
+app.post('/api/pos/orders', authenticateToken, async (req, res) => {
   const {
-    id, customerId, customerName, orderType, tableName = null, address = null,
+    id, customerId = null, customerName = 'Walk-in Guest', orderType = 'Takeaway', tableName = null, address = null,
     tax, discount, serviceCharge, paymentMethod, splitCashAmount, splitUpiAmount,
     items, specialInstructions = null,
     customerPhone = null, utr = null, screenshot = null,
@@ -6009,6 +6087,20 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
   const auth = requirePerm(req, res, PERMISSIONS.ORDER_CREATE, requestedStore);
   if (!auth) return;
   const store = auth.store === 'All' ? (requestedStore || 'ADIT CAMPUS') : auth.store;
+
+  const idemKey = extractIdempotencyKey(req.headers);
+  if (idemKey === '') return res.status(400).json({ error: 'Invalid Idempotency-Key header format.' });
+  if (idemKey) {
+    const idem = await checkIdempotencyRecord({
+      dbAdapter: sqliteDbAdapter,
+      idemKey,
+      route: 'POST:/api/pos/orders',
+      userId: req.user.id,
+      payloadObj: req.body
+    });
+    if (idem.conflict) return res.status(idem.status).json({ error: idem.error });
+    if (idem.hit) return res.status(idem.status).json(idem.body);
+  }
 
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'Order must include at least one item.' });
@@ -6055,15 +6147,12 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
         instructions: rawItem.instructions || specialInstructions || ''
       });
     }
-    serverSubtotal = Math.round(serverSubtotal * 100) / 100;
-    const rawDiscount = Number(discount);
-    const cleanDiscount = Number.isFinite(rawDiscount) && rawDiscount > 0 ? Math.min(rawDiscount, serverSubtotal) : 0;
-    const rawTax = Number(tax);
-    const cleanTax = Number.isFinite(rawTax) && rawTax >= 0 ? Math.min(rawTax, serverSubtotal * 0.5) : 0;
-    const rawServiceCharge = Number(serviceCharge);
-    const cleanServiceCharge = Number.isFinite(rawServiceCharge) && rawServiceCharge >= 0 ? Math.min(rawServiceCharge, serverSubtotal * 0.5) : 0;
-    const grandTotal = Math.max(0, Math.round((serverSubtotal - cleanDiscount + cleanTax + cleanServiceCharge) * 100) / 100);
-    const subtotal = serverSubtotal;
+    const { subtotal, cleanDiscount, cleanTax, cleanServiceCharge, grandTotal } = clampOrderTotals({
+      serverSubtotal,
+      tax,
+      discount,
+      serviceCharge
+    });
 
     if (customerId && customerId !== 'cust-1') {
       const pointsEarned = Math.floor(grandTotal / 100);
@@ -6207,7 +6296,7 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
       processPosOrderInventoryConsumption(orderId, store, io);
     }
 
-    res.json({
+    const ordResp = {
       success: true,
       message: 'Order created successfully',
       order: {
@@ -6220,7 +6309,19 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
         store,
         status: orderStatus
       }
-    });
+    };
+    if (idemKey) {
+      await saveIdempotencyRecord({
+        dbAdapter: sqliteDbAdapter,
+        idemKey,
+        route: 'POST:/api/pos/orders',
+        userId: req.user.id,
+        payloadObj: req.body,
+        status: 200,
+        body: ordResp
+      });
+    }
+    res.json(ordResp);
 
     if (orderStatus === 'Completed' && !isUpiPayment) {
       sendBackgroundNotification(orderId);
