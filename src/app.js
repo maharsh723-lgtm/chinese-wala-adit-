@@ -34,132 +34,231 @@ function initApp() {
     if (window._appInitialized) return;
     window._appInitialized = true;
 
-    // Absolute base URL if opened via file:// protocol or dev ports, or custom backend URL
+    // Absolute same-origin or configured backend URL (never trust attacker-controlled localStorage overrides)
     let API_BASE = '';
     if (typeof window !== 'undefined' && window.NEXT_PUBLIC_API_URL) {
         API_BASE = window.NEXT_PUBLIC_API_URL;
-    } else if (typeof window !== 'undefined' && localStorage.getItem('bk_custom_backend_url')) {
-        API_BASE = localStorage.getItem('bk_custom_backend_url');
     } else if (window.location.protocol.startsWith('file')) {
         API_BASE = 'http://localhost:3000';
-    } else if (window.location.port && window.location.port !== '3000' && window.location.port !== '80' && window.location.port !== '443') {
+    } else if (window.location.port && ['5173', '5174', '4173'].includes(window.location.port)) {
         API_BASE = `${window.location.protocol}//${window.location.hostname}:3000`;
     }
 
-    // Override window.fetch to automatically include JWT token
-    if (!window._bk_originalFetch) window._bk_originalFetch = window.fetch;
-    const originalFetch = window._bk_originalFetch;
-    window.fetch = function (url, options = {}) {
-        const token = localStorage.getItem("bk_jwt_token");
-        if (token) {
-            options.headers = options.headers || {};
-            options.headers["Authorization"] = `Bearer ${token}`;
+    // Store short-lived access token ONLY in volatile memory + rely on HttpOnly cookies
+    window._cwAccessToken = window._cwAccessToken || null;
+    window._cwAuthenticated = Boolean(window._cwAuthenticated);
+    window._cwAuthEpoch = window._cwAuthEpoch || 0;
+    try {
+        localStorage.removeItem("bk_jwt_token");
+        localStorage.removeItem("bk_token");
+        localStorage.removeItem("bk_custom_backend_url");
+    } catch (e) {}
+
+    let _cwRefreshPromise = null;
+    let _cwBootstrapPromise = null;
+    async function refreshSessionToken(originalFetchFn) {
+        if (_cwRefreshPromise) return _cwRefreshPromise;
+        _cwRefreshPromise = (async () => {
+            try {
+                const res = await originalFetchFn(`${API_BASE}/api/auth/refresh`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" }
+                });
+                if (!res.ok) return false;
+                const data = await res.json().catch(() => null);
+                if (data && data.token) {
+                    window._cwAccessToken = data.token;
+                }
+                return true;
+            } catch (e) {
+                return false;
+            } finally {
+                _cwRefreshPromise = null;
+            }
+        })();
+        return _cwRefreshPromise;
+    }
+
+    function clearClientSessionAndShowLogin(message = "") {
+        window._cwAccessToken = null;
+        window._cwAuthenticated = false;
+        window._cwAuthEpoch = (window._cwAuthEpoch || 0) + 1;
+        _cwBootstrapPromise = null;
+        window._lastStateVersion = "";
+        window._cwSharedStateCache = null;
+        lastStateJson = "";
+        currentUser = null;
+        currentRole = null;
+        try {
+            localStorage.removeItem("bk_jwt_token");
+            localStorage.removeItem("bk_token");
+            localStorage.removeItem("bk_logged_in_user");
+            localStorage.removeItem("bk_current_role_key");
+            localStorage.removeItem("bk_custom_backend_url");
+        } catch (e) {}
+        if (socket && typeof socket.disconnect === "function") {
+            try { socket.disconnect(); } catch (e) {}
         }
-        return window._bk_originalFetch(url, options);
+        socket = null;
+        window._cwSharedSocket = null;
+        const roleLabel = document.getElementById("currentRoleText");
+        if (roleLabel) roleLabel.textContent = "Not Signed In";
+        const overlay = document.getElementById("login-overlay");
+        if (overlay) overlay.style.display = "flex";
+        const errEl = document.getElementById("login-error-msg");
+        if (errEl && message) errEl.textContent = message;
+    }
+
+    function isSameOrApiOriginUrl(url) {
+        const u = String(url || "");
+        if (!u.startsWith("http://") && !u.startsWith("https://")) return true;
+        if (typeof window !== "undefined" && u.startsWith(window.location.origin)) return true;
+        if (API_BASE && u.startsWith(API_BASE)) return true;
+        return false;
+    }
+
+    // Wrap window.fetch cleanly to send HttpOnly session cookies, volatile access token, and handle single 401 refresh
+    if (!window._bk_originalFetch) window._bk_originalFetch = window.fetch.bind(window);
+    const originalFetch = window._bk_originalFetch;
+    window.fetch = async function (url, options = {}) {
+        const isApiReq = isSameOrApiOriginUrl(url);
+        const epochAtStart = window._cwAuthEpoch || 0;
+        const buildFetchOpts = () => {
+            const opts = { ...(options || {}) };
+            const headersObj = new Headers(opts.headers || {});
+            if (isApiReq) {
+                opts.credentials = "include";
+                const curAuth = headersObj.get("Authorization") || "";
+                if (!curAuth || /^Bearer\s*(null|undefined)?\s*$/i.test(curAuth)) {
+                    if (window._cwAccessToken) {
+                        headersObj.set("Authorization", `Bearer ${window._cwAccessToken}`);
+                    } else {
+                        headersObj.delete("Authorization");
+                    }
+                }
+            }
+            opts.headers = headersObj;
+            return opts;
+        };
+
+        let response = await originalFetch(url, buildFetchOpts());
+        const urlStr = String(url || "");
+        const isAuthEndpoint = /\/api\/auth\/(login|refresh|logout|bootstrap)\b/.test(urlStr);
+        if (response.status === 401 && isApiReq && !isAuthEndpoint) {
+            if ((window._cwAuthEpoch || 0) !== epochAtStart && window._cwAuthenticated) {
+                return originalFetch(url, buildFetchOpts());
+            }
+            const wasAuthenticated = Boolean(window._cwAuthenticated);
+            const refreshed = await refreshSessionToken(originalFetch);
+            if (refreshed || ((window._cwAuthEpoch || 0) !== epochAtStart && window._cwAuthenticated)) {
+                response = await originalFetch(url, buildFetchOpts());
+            } else if ((window._cwAuthEpoch || 0) === epochAtStart) {
+                clearClientSessionAndShowLogin(wasAuthenticated ? "Session expired. Please sign in again." : "");
+            }
+        }
+        return response;
     };
 
-    // Listen for User ID inputs to show/hide branch selector
-    const usernameInput = document.getElementById('login-username');
-    if (usernameInput) {
-        usernameInput.addEventListener('input', (e) => {
-            const val = e.target.value.trim().toLowerCase();
-            const branchGroup = document.getElementById('login-branch-group');
-            if (val.startsWith('manager') || val.includes('123') || val.startsWith('emp')) {
-                branchGroup.style.display = 'block';
-            } else {
-                branchGroup.style.display = 'none';
-            }
-        });
-    }
-
-    // Submit credentials on login button click
+    const loginForm = document.getElementById("login-form");
+    const usernameInput = document.getElementById("login-username");
     const loginSubmitBtn = document.getElementById("login-submit-btn");
-    if (loginSubmitBtn) {
-        loginSubmitBtn.addEventListener("click", async () => {
-            const passwordInput = document.getElementById("login-password");
-            const errorMsg = document.getElementById("login-error-msg");
-            
-            const username = usernameInput ? usernameInput.value.trim() : "";
-            const password = passwordInput ? passwordInput.value.trim() : "";
-            
-            if (!username || !password) {
-                if (errorMsg) errorMsg.textContent = "Please enter both User ID and Password.";
-                return;
-            }
-            
-            if (errorMsg) errorMsg.textContent = "";
-            loginSubmitBtn.textContent = "Logging in...";
+
+    async function handleLoginSubmit(e) {
+        if (e && typeof e.preventDefault === "function") e.preventDefault();
+        const passwordInput = document.getElementById("login-password");
+        const mfaGroup = document.getElementById("login-mfa-group");
+        const mfaInput = document.getElementById("login-mfa-code");
+        const errorMsg = document.getElementById("login-error-msg");
+
+        const username = usernameInput ? usernameInput.value.trim() : "";
+        const password = passwordInput ? passwordInput.value : "";
+        const totpCode = (mfaInput && mfaGroup && mfaGroup.style.display !== "none") ? mfaInput.value.trim() : "";
+
+        if (!username || !password) {
+            if (errorMsg) errorMsg.textContent = "Please enter both User ID and Password.";
+            return;
+        }
+
+        if (errorMsg) errorMsg.textContent = "";
+        if (loginSubmitBtn) {
+            loginSubmitBtn.textContent = "Signing in...";
             loginSubmitBtn.disabled = true;
-            
-            try {
-                const response = await originalFetch(`${API_BASE}/api/auth/login`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ id: username, password: password })
-                });
-                
-                if (!response.ok) {
-                    const errData = await response.json();
-                    throw new Error(errData.error || "Invalid User ID or Password.");
+        }
+
+        try {
+            const response = await originalFetch(`${API_BASE}/api/auth/login`, {
+                method: "POST",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    id: username,
+                    password,
+                    totpCode: totpCode || undefined
+                })
+            });
+
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                if (data && data.mfaRequired && mfaGroup) {
+                    mfaGroup.style.display = "block";
+                    if (mfaInput) mfaInput.focus();
                 }
-                
-                const data = await response.json();
-                
-                // Store JWT and user
-                localStorage.setItem("bk_jwt_token", data.token);
-                localStorage.setItem("bk_logged_in_user", JSON.stringify(data.user));
-                
-                // Set role and store
-                let roleKey = "owner";
-                if (data.user.roleKey === "sm") {
-                    // Read selected branch from dropdown
-                    const branchSelect = document.getElementById("login-branch");
-                    roleKey = branchSelect ? branchSelect.value : "bm-adit";
-                }
-                
-                localStorage.setItem("bk_current_role_key", roleKey);
-                
-                // Hide login overlay & switch role instantly
-                const overlay = document.getElementById("login-overlay");
-                if (overlay) overlay.style.display = "none";
-                setRole(roleKey);
-                
-                // Initialize/sync app state in background
-                syncStateFromServer(true);
-                
-            } catch (err) {
-                if (errorMsg) errorMsg.textContent = err.message;
-            } finally {
-                loginSubmitBtn.textContent = "Log In";
+                throw new Error((data && data.error) || "Invalid User ID or Password.");
+            }
+
+            window._cwAccessToken = data.token || null;
+            window._cwAuthenticated = true;
+            window._cwAuthEpoch = (window._cwAuthEpoch || 0) + 1;
+
+            if (passwordInput) passwordInput.value = "";
+            if (mfaInput) mfaInput.value = "";
+            if (mfaGroup) mfaGroup.style.display = "none";
+
+            const overlay = document.getElementById("login-overlay");
+            if (overlay) overlay.style.display = "none";
+
+            applyAuthenticatedUser(data.user, resolveScreenIdFromLocation(), { historyMode: "replace" });
+            if (typeof window.initProcurementModule === "function") {
+                window.initProcurementModule();
+            }
+            ensureSocketConnected();
+            syncStateFromServer(true);
+        } catch (err) {
+            if (errorMsg) errorMsg.textContent = err.message || "Login failed.";
+        } finally {
+            if (loginSubmitBtn) {
+                loginSubmitBtn.textContent = "Sign In";
                 loginSubmitBtn.disabled = false;
             }
-        });
+        }
     }
 
-    const passwordInput = document.getElementById("login-password");
-    if (passwordInput && loginSubmitBtn) {
-        passwordInput.addEventListener("keyup", (e) => {
-            if (e.key === "Enter") {
-                loginSubmitBtn.click();
-            }
-        });
+    if (loginForm) {
+        loginForm.addEventListener("submit", handleLoginSubmit);
+    } else if (loginSubmitBtn) {
+        loginSubmitBtn.addEventListener("click", handleLoginSubmit);
     }
 
-    // Handle logout click
-    document.addEventListener("click", (e) => {
+    // Handle logout click cleanly via server revocation
+    document.addEventListener("click", async (e) => {
         const logoutBtn = e.target.closest("#btn-logout");
         if (logoutBtn) {
             e.stopPropagation();
-            localStorage.removeItem("bk_jwt_token");
-            localStorage.removeItem("bk_logged_in_user");
-            localStorage.removeItem("bk_current_role_key");
-            
-            const overlay = document.getElementById("login-overlay");
-            window.location.reload();
+            const ddPanel = document.getElementById("roleDropdownPanel");
+            if (ddPanel) ddPanel.classList.remove("open", "show");
+            try {
+                await originalFetch(`${API_BASE}/api/auth/logout`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: window._cwAccessToken ? { Authorization: `Bearer ${window._cwAccessToken}` } : {}
+                });
+            } catch (err) {}
+            clearClientSessionAndShowLogin("");
         }
     });
 
-    const configApiBase = window.location.protocol.startsWith('file') ? 'http://localhost:3000' : (window.location.port && window.location.port !== '3000' ? `${window.location.protocol}//${window.location.hostname}:3000` : '');
+    const configApiBase = API_BASE;
     fetch(`${configApiBase}/api/config`)
         .then(res => res.json())
         .then(config => {
@@ -585,6 +684,7 @@ function initApp() {
     };
 
     async function syncStateFromServer(isInitial = false) {
+        if (!window._cwAuthenticated) return null;
         if (_syncStatePromise) {
             if (isInitial) _pendingForceSync = true;
             return _syncStatePromise;
@@ -595,11 +695,8 @@ function initApp() {
             const knownParam = (!isInitial && window._lastStateVersion) ? `&knownVersion=${encodeURIComponent(window._lastStateVersion)}` : '';
             const response = await fetch(`${API_BASE}/api/state?_t=${Date.now()}${knownParam}`);
             if (response.status === 401) {
-                console.warn("Session expired or token invalid. Redirecting to login.");
-                localStorage.removeItem("bk_jwt_token");
-                localStorage.removeItem("bk_logged_in_user");
-                localStorage.removeItem("bk_current_role_key");
-                window.location.reload();
+                console.warn("Session expired or token invalid. Showing login screen.");
+                clearClientSessionAndShowLogin("Session expired. Please sign in again.");
                 return;
             }
             if (!response.ok) throw new Error("HTTP error " + response.status);
@@ -667,31 +764,28 @@ function initApp() {
                     console.error("Token sync error:", e);
                 }
 
-                // Sync logged-in user with latest db record
-                const cachedUser = getSafeLocalStorage("bk_logged_in_user", null);
-                const targetId = cachedUser ? cachedUser.id : (currentUser ? currentUser.id : "EMP104");
-                
-                if (employees[targetId]) {
-                    currentUser = employees[targetId];
-                } else if (defaultEmployees[targetId]) {
-                    currentUser = defaultEmployees[targetId];
-                } else {
-                    currentUser = defaultEmployees["EMP104"];
+                // Update display metadata for the server-verified user only (never elevate roles client-side)
+                if (currentUser && currentUser.id && employees[currentUser.id]) {
+                    const matchedEmp = employees[currentUser.id];
+                    currentUser = {
+                        ...currentUser,
+                        name: matchedEmp.name || currentUser.name,
+                        activePunch: matchedEmp.activePunch || null
+                    };
+                    localStorage.setItem("bk_logged_in_user", JSON.stringify({
+                        id: currentUser.id,
+                        name: currentUser.name,
+                        role: currentUser.role,
+                        roleKey: currentUser.normalizedRole || currentUser.roleKey,
+                        store: currentUser.store
+                    }));
                 }
-                localStorage.setItem("bk_logged_in_user", JSON.stringify(currentUser));
 
                 // Re-render current active screen to reflect latest database state
                 renderAllLists();
             }
         } catch (err) {
-            console.warn('Failed to sync state from server. Using local defaults.', err);
-            if (Object.keys(employees).length === 0) {
-                employees = defaultEmployees;
-                const cachedUser = getSafeLocalStorage("bk_logged_in_user", null);
-                const targetId = cachedUser ? cachedUser.id : "EMP104";
-                currentUser = employees[targetId] || employees["EMP104"];
-                renderAllLists();
-            }
+            console.warn('Failed to sync state from server:', err && err.message ? err.message : err);
         } finally {
             _syncStatePromise = null;
             if (_pendingForceSync) {
@@ -752,9 +846,9 @@ function initApp() {
         }
     }
 
-    // Periodic Background Polling loop (version-checked every 20 seconds)
+    // Periodic Background Polling loop (only when authenticated and tab active)
     setInterval(() => {
-        if (document.visibilityState !== 'hidden') {
+        if (window._cwAuthenticated && document.visibilityState !== 'hidden') {
             syncStateFromServer(false);
         }
     }, 20000);
@@ -813,38 +907,50 @@ function initApp() {
     const headerUserAvatar = document.getElementById("headerUserAvatar");
     const dashboardWelcomeTitle = document.getElementById("dashboardWelcomeTitle");
 
-    function setRole(roleKey, initialTargetScreen = null, navOptions = {}) {
-        const validRoles = ["owner", "bm-adit"];
-        if (!validRoles.includes(roleKey)) {
-            roleKey = "owner";
+    function applyAuthenticatedUser(serverUser, initialTargetScreen = null, navOptions = {}) {
+        if (!serverUser || !serverUser.id) {
+            clearClientSessionAndShowLogin("Authentication required.");
+            return;
         }
-        const empList = Object.keys(employees).length > 0 ? employees : defaultEmployees;
+        const normRole = String(serverUser.normalizedRole || serverUser.roleKey || 'cashier').toLowerCase();
+        const isPrivilegedOrg = (normRole === 'owner' || normRole === 'super_admin' || normRole === 'accountant' || normRole === 'auditor');
+        const isOrgScope = isPrivilegedOrg && (serverUser.store === 'All' || !serverUser.store);
+        const uiRoleKey = (normRole === 'owner' || normRole === 'super_admin') ? 'owner' : 'bm-adit';
 
-        if (roleKey === "owner") {
-            currentRole = "owner";
-            currentStore = "All";
-            currentUser = empList["OWNER101"] || defaultEmployees["OWNER101"];
-            if (currentRoleText) currentRoleText.textContent = "Franchise Owner";
-            if (headerUserName) headerUserName.textContent = currentUser.name;
-            if (headerUserRole) headerUserRole.textContent = "Franchise Owner (ADIT CAMPUS)";
-            if (headerUserAvatar) headerUserAvatar.textContent = "FO";
-            if (dashboardWelcomeTitle) dashboardWelcomeTitle.textContent = "Welcome Back, Franchise Partner";
-            enableWriteControls(true);
-        } else {
-            currentRole = "bm";
-            currentStore = "ADIT CAMPUS";
-            currentUser = empList["EMP104"] || defaultEmployees["EMP104"];
-            if (currentRoleText) currentRoleText.textContent = "Branch Manager (ADIT CAMPUS)";
-            if (headerUserName) headerUserName.textContent = currentUser.name;
-            if (headerUserRole) headerUserRole.textContent = "Branch Manager (ADIT CAMPUS)";
-            if (headerUserAvatar) headerUserAvatar.textContent = "BM";
-            if (dashboardWelcomeTitle) dashboardWelcomeTitle.textContent = "Welcome Back, Manager (ADIT CAMPUS)";
-            
-            enableWriteControls(true);
-        }
+        currentRole = (normRole === 'owner' || normRole === 'super_admin') ? 'owner' : 'bm';
+        currentStore = isOrgScope ? 'All' : (serverUser.store || 'ADIT CAMPUS');
+        currentUser = {
+            id: serverUser.id,
+            name: serverUser.name || serverUser.id,
+            role: serverUser.role || normRole,
+            roleKey: normRole,
+            normalizedRole: normRole,
+            store: currentStore
+        };
 
-        localStorage.setItem("bk_logged_in_user", JSON.stringify(currentUser));
-        localStorage.setItem("bk_current_role_key", roleKey);
+        const displayRoleText = `${currentUser.role}${currentStore === 'All' ? '' : ` (${currentStore})`}`;
+        const initials = String(currentUser.name || currentUser.id)
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map(w => w[0].toUpperCase())
+            .join('') || 'CW';
+
+        if (currentRoleText) currentRoleText.textContent = displayRoleText;
+        if (headerUserName) headerUserName.textContent = currentUser.name;
+        if (headerUserRole) headerUserRole.textContent = displayRoleText;
+        if (headerUserAvatar) headerUserAvatar.textContent = initials;
+        if (dashboardWelcomeTitle) dashboardWelcomeTitle.textContent = `Welcome Back, ${currentUser.name}`;
+        enableWriteControls(normRole !== 'auditor');
+
+        localStorage.setItem("bk_logged_in_user", JSON.stringify({
+            id: currentUser.id,
+            name: currentUser.name,
+            role: currentUser.role,
+            roleKey: normRole,
+            store: currentUser.store
+        }));
+        localStorage.setItem("bk_current_role_key", uiRoleKey);
 
         renderAllLists();
         let nextScreen = initialTargetScreen || "dashboard";
@@ -852,6 +958,15 @@ function initApp() {
             nextScreen = "dashboard";
         }
         navigateToScreen(nextScreen, navOptions);
+    }
+
+    function setRole(roleKey, initialTargetScreen = null, navOptions = {}) {
+        if (!window._cwAuthenticated || !currentUser) {
+            clearClientSessionAndShowLogin("Please sign in first.");
+            return;
+        }
+        // Server identity is authoritative; do not allow client-side privilege escalation
+        applyAuthenticatedUser(currentUser, initialTargetScreen, navOptions);
     }
 
     // =====================================================
@@ -11199,11 +11314,13 @@ function initApp() {
     // ==========================================================================
 
     function ensureSocketConnected() {
+        if (!window._cwAuthenticated) return;
         const allowSocket = typeof io !== 'undefined' && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || '');
         if (!socket && allowSocket) {
             socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, {
                 transports: ['websocket', 'polling'],
-                auth: { token: localStorage.getItem('bk_jwt_token') }
+                withCredentials: true,
+                auth: window._cwAccessToken ? { token: window._cwAccessToken } : {}
             }));
             if (socket._cwAppBound) return;
             socket._cwAppBound = true;
@@ -11237,6 +11354,11 @@ function initApp() {
                     renderRequisitionsTab();
                 }
             });
+        }
+        if (socket) {
+            try {
+                window.dispatchEvent(new CustomEvent('cw_authenticated', { detail: currentUser }));
+            } catch (e) {}
         }
     }
 
@@ -14536,11 +14658,13 @@ function initApp() {
     }
 
     function initDeliveryAndKDSModule() {
+        if (!window._cwAuthenticated) return;
         const allowSocket = typeof io !== 'undefined' && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || '');
         if (!socket && allowSocket) {
             socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, {
                 transports: ['websocket', 'polling'],
-                auth: { token: localStorage.getItem('bk_jwt_token') }
+                withCredentials: true,
+                auth: window._cwAccessToken ? { token: window._cwAccessToken } : {}
             }));
         }
         if (socket && !socket._cwKdsBound) {
@@ -16880,20 +17004,36 @@ function initApp() {
     initRequisitionsModule();
     initProcurementModule();
     initDeliveryAndKDSModule();
-    if (typeof window.initProcurementModule === "function") {
-        window.initProcurementModule();
+
+    // === INITIAL STARTUP FAIL-CLOSED SESSION VERIFICATION ===
+    async function bootstrapSession() {
+        if (_cwBootstrapPromise) return _cwBootstrapPromise;
+        _cwBootstrapPromise = (async () => {
+            try {
+                const res = await fetch(`${API_BASE}/api/auth/me`);
+                if (res.ok) {
+                    const data = await res.json().catch(() => null);
+                    if (data && data.user) {
+                        window._cwAuthenticated = true;
+                        const overlay = document.getElementById("login-overlay");
+                        if (overlay) overlay.style.display = "none";
+                        applyAuthenticatedUser(data.user, resolveScreenIdFromLocation(), { historyMode: "replace" });
+                        if (typeof window.initProcurementModule === "function") {
+                            window.initProcurementModule();
+                        }
+                        ensureSocketConnected();
+                        syncStateFromServer(true);
+                        return true;
+                    }
+                }
+            } catch (e) {}
+            clearClientSessionAndShowLogin("");
+            return false;
+        })();
+        return _cwBootstrapPromise;
     }
 
-    // === INITIAL STARTUP SYNC ===
-    // Auto-login bypass: default to Owner role without login prompt
-    localStorage.setItem("bk_current_role_key", "owner");
-    localStorage.setItem("bk_logged_in_user", JSON.stringify({ id: "bk2022", name: "Franchise Partner", role: "Owner", roleKey: "owner", store: "All" }));
-    
-    const overlay = document.getElementById("login-overlay");
-    if (overlay) overlay.style.display = "none";
-    setRole("owner", resolveScreenIdFromLocation(), { historyMode: "replace" });
-    ensureSocketConnected();
-    syncStateFromServer(true);
+    bootstrapSession();
 
         // =========================================================================
     // PREMIUM SMART AI-POWERED PROCUREMENT SYSTEM UPGRADE
@@ -18156,9 +18296,7 @@ function initApp() {
     };
 
     bindGlobalPOSAndTableListeners();
-    const initialRole = localStorage.getItem("bk_current_role_key") || "owner";
-    const initialRouteScreen = resolveScreenIdFromLocation();
-    setRole(initialRole, initialRouteScreen, { historyMode: "replace" });
+    bootstrapSession();
 }
 
 

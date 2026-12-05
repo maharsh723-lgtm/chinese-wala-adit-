@@ -1484,20 +1484,27 @@ function _initThisModule() {
     window.refreshReportsPortal = () => loadData(false);
 
     // Start Load only if authenticated
-    if (localStorage.getItem("bk_jwt_token")) {
+    if (window._cwAuthenticated) {
         loadData(false);
     }
 
-    // Listen to real-time events via Socket.IO
-    if (typeof io !== "undefined" && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "")) {
-        const socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, { transports: ['websocket', 'polling'] }));
+    // Listen to real-time events via authenticated Socket.IO
+    function bindReportsSocket() {
+        const socket = window._cwSharedSocket;
+        if (!socket || socket._cwReportsBound) return;
+        socket._cwReportsBound = true;
         socket.on("order_placed", () => {
-            console.log("Real-time order detected, refreshing Reports...");
-            if (localStorage.getItem("bk_jwt_token")) {
+            if (window._cwAuthenticated) {
                 loadData(true);
             }
         });
     }
+    if (window._cwAuthenticated && window._cwSharedSocket) {
+        bindReportsSocket();
+    }
+    window.addEventListener("cw_authenticated", () => {
+        bindReportsSocket();
+    });
 }
 if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') {

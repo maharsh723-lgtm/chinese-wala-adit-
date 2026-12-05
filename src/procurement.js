@@ -34,17 +34,18 @@
 
   // Get auth token
   function getAuthHeader() {
-    const token = localStorage.getItem("bk_jwt_token") || localStorage.getItem("bk_token") || "";
-    return {
-      'Authorization': `Bearer ${token}`,
-      'Content-Type': 'application/json'
-    };
+    const headers = { 'Content-Type': 'application/json' };
+    if (typeof window !== 'undefined' && window._cwAccessToken) {
+      headers['Authorization'] = `Bearer ${window._cwAccessToken}`;
+    }
+    return headers;
   }
 
   let initialized = false;
 
-  // Initialize the module
+  // Initialize the module only once authenticated
   window.initProcurementModule = function() {
+    if (typeof window !== 'undefined' && !window._cwAuthenticated) return;
     if (initialized) return;
     console.log("Enterprise Procurement Module Initialized");
     injectStyles();

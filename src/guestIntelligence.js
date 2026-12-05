@@ -974,26 +974,32 @@ function _initThisModule() {
     window.refreshGuestIntelligence = () => loadData(false);
 
     // Start Load only if authenticated
-    if (localStorage.getItem("bk_jwt_token")) {
+    if (window._cwAuthenticated) {
         loadData(false);
     }
 
-    // Listen to real-time events via Socket.IO
-    if (typeof io !== "undefined" && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "")) {
-        const socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, { transports: ['websocket', 'polling'] }));
+    // Listen to real-time events via authenticated Socket.IO once connected
+    function bindGuestSocket() {
+        const socket = window._cwSharedSocket;
+        if (!socket || socket._cwGuestBound) return;
+        socket._cwGuestBound = true;
         socket.on("order_placed", () => {
-            console.log("Real-time checkout event, refreshing Guest Intelligence state...");
-            if (localStorage.getItem("bk_jwt_token")) {
+            if (window._cwAuthenticated) {
                 loadData(true);
             }
         });
         socket.on("customer_created", () => {
-            console.log("Customer profile created, reloading list...");
-            if (localStorage.getItem("bk_jwt_token")) {
+            if (window._cwAuthenticated) {
                 loadData(true);
             }
         });
     }
+    if (window._cwAuthenticated && window._cwSharedSocket) {
+        bindGuestSocket();
+    }
+    window.addEventListener("cw_authenticated", () => {
+        bindGuestSocket();
+    });
 }
 if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') {

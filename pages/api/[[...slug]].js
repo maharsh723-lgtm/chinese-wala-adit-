@@ -45,11 +45,11 @@ export default async function handler(req, res) {
     }
     return app(req, res);
   } catch (err) {
-    console.error('[API Handler Error]', err);
+    console.error('[API Handler Error]', err && err.message ? err.message : err);
     if (!res.headersSent) {
       res.status(500).json({
-        error: err?.message || 'Internal Server Error',
-        code: err?.code || 'API_INIT_ERROR',
+        error: 'Internal Server Error',
+        code: 'API_ERROR',
       });
     }
   }

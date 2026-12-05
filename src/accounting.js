@@ -210,6 +210,7 @@ function _initThisModule() {
 
     // Fetch live application sales/wastage/inventory state from Server
     async function fetchLiveAppState() {
+        if (typeof window !== 'undefined' && !window._cwAuthenticated) return;
         try {
             const res = await fetch(`${API_BASE}/api/state?_t=${Date.now()}`);
             if (res.ok) {

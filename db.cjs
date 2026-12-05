@@ -2,7 +2,6 @@ const fs = require('fs');
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, 'env', '.env') });
 const XLSX = require('xlsx');
-const { hashPassword } = require('./src/cryptoHelper.cjs');
 
 let SqliteDriver = null;
 let usingBetterSqlite3 = false;
@@ -557,107 +556,9 @@ try {
 }
 
 if (!isSeeded) {
-// Seed Employees
-console.log('Seeding employees...');
-const insertEmp = db.prepare(`
-  INSERT INTO employees (id, name, role, mobile, shiftStart, roleKey, password, status, store, activePunch, history, salary)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`);
-
-const seededEmployees = [
-  // ADIT CAMPUS
-  {
-    id: "EMP104",
-    name: "Manager ADIT CAMPUS",
-    role: "Branch Manager",
-    mobile: "9876543213",
-    shiftStart: "09:00",
-    roleKey: "sm",
-    password: "password123",
-    status: "Active",
-    store: "ADIT CAMPUS",
-    activePunch: null,
-    history: [],
-    salary: 35000
-  },
-  // LP SAVANI
-  {
-    id: "EMP105",
-    name: "Manager LP SAVANI",
-    role: "Branch Manager",
-    mobile: "9876543214",
-    shiftStart: "09:00",
-    roleKey: "sm",
-    password: "password123",
-    status: "Active",
-    store: "ADIT CAMPUS",
-    activePunch: null,
-    history: [],
-    salary: 38000
-  },
-  // GAURAV PATH
-  {
-    id: "EMP103",
-    name: "Manager GAURAV PATH",
-    role: "Branch Manager",
-    mobile: "9876543212",
-    shiftStart: "14:00",
-    roleKey: "sm",
-    password: "password123",
-    status: "Active",
-    store: "ADIT CAMPUS",
-    activePunch: null,
-    history: [],
-    salary: 40000
-  },
-  // SUDAMA CHOWK
-  {
-    id: "EMP106",
-    name: "Manager SUDAMA CHOWK",
-    role: "Branch Manager",
-    mobile: "9876543215",
-    shiftStart: "09:00",
-    roleKey: "sm",
-    password: "password123",
-    status: "Active",
-    store: "ADIT CAMPUS",
-    activePunch: null,
-    history: [],
-    salary: 36000
-  },
-  // Owner (Global representation)
-  {
-    id: "OWNER101",
-    name: "Franchise Owner",
-    role: "Owner",
-    mobile: "9999999999",
-    shiftStart: "09:00",
-    roleKey: "owner",
-    password: "ownerpassword",
-    status: "Active",
-    store: "All",
-    activePunch: null,
-    history: [],
-    salary: 0
-  }
-];
-
-for (const emp of seededEmployees) {
-  insertEmp.run(
-    emp.id,
-    emp.name,
-    emp.role,
-    emp.mobile,
-    emp.shiftStart,
-    emp.roleKey,
-    emp.password,
-    emp.status,
-    emp.store,
-    emp.activePunch ? JSON.stringify(emp.activePunch) : null,
-    JSON.stringify(emp.history),
-    emp.salary || 0
-  );
-}
+// Security Policy: Never seed default Owner/Manager accounts or weak hardcoded passwords.
+// Use tools/bootstrap_owner.cjs or POST /api/auth/bootstrap (with OWNER_BOOTSTRAP_TOKEN) for initial Owner enrollment.
+console.log('Fresh database initialized without default credentials (use Owner bootstrap procedure).');
 
 // Seed Leave Requests
 console.log('Seeding leave requests...');
@@ -2028,56 +1929,16 @@ if (videoCount === 0) {
 
 // Old menu migration disabled - replaced with Chinese Wala ADIT Campus menu
 
-// Migration: Ensure the owner (bk2022) and store manager (manager/123) exist in the employees table
+// Additive security schema initialization (preserves all existing employee & business rows)
 try {
-  const checkEmp = db.prepare("SELECT COUNT(*) as count FROM employees WHERE id = ?");
-  const insertEmp = db.prepare(`
-    INSERT INTO employees (id, name, role, mobile, shiftStart, roleKey, password, status, store, activePunch, history)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  // Owner
-  if (checkEmp.get("bk2022").count === 0) {
-    insertEmp.run(
-      "bk2022",
-      "Franchise Partner",
-      "Owner",
-      "9999999999",
-      "09:00",
-      "owner",
-      hashPassword("bkoperation/89*"),
-      "Active",
-      "All",
-      null,
-      JSON.stringify([])
-    );
-    console.log("Migration: Added owner user (bk2022)");
-  } else {
-    db.prepare("UPDATE employees SET password = ? WHERE id = 'bk2022' AND (password IS NULL OR password = '')").run(hashPassword("bkoperation/89*"));
+  const fs = require('fs');
+  const secMigPath = path.join(__dirname, 'd1', 'migrations', '0001_security_foundation.sql');
+  if (fs.existsSync(secMigPath)) {
+    db.exec(fs.readFileSync(secMigPath, 'utf8'));
   }
-
-  // Manager
-  if (checkEmp.get("manager/123").count === 0) {
-    insertEmp.run(
-      "manager/123",
-      "Store Manager",
-      "Branch Manager",
-      "9876543213",
-      "09:00",
-      "sm",
-      hashPassword("managerbk/09#"),
-      "Active",
-      "ADIT CAMPUS",
-      null,
-      JSON.stringify([])
-    );
-    console.log("Migration: Added manager user (manager/123)");
-  } else {
-    db.prepare("UPDATE employees SET password = ? WHERE id = 'manager/123' AND (password IS NULL OR password = '')").run(hashPassword("managerbk/09#"));
-  }
-
-  // Preserve custom manager passwords if already set
-  db.prepare("UPDATE employees SET password = ? WHERE roleKey = 'sm' AND (password IS NULL OR password = '')").run(hashPassword("managerbk/09#"));
+  try {
+    db.exec('ALTER TABLE employees ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0');
+  } catch (e) {}
 
   // Ensure all POS items including Kachori have available stock >= 100
   db.prepare("UPDATE pos_products SET stock = 100 WHERE stock <= 0 OR stock IS NULL").run();

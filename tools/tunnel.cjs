@@ -1,4 +1,3 @@
-process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 process.on('uncaughtException', (err) => console.error('Tunnel supervisor caught error:', err.message));
 process.on('unhandledRejection', (reason) => console.error('Tunnel supervisor caught rejection:', reason));
 

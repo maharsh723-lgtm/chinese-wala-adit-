@@ -1,8 +1,8 @@
 process.on('uncaughtException', (err) => {
-  console.error('SERVER UNCAUGHT EXCEPTION PREVENTED CRASH:', err);
+  console.error('SERVER UNCAUGHT EXCEPTION PREVENTED CRASH:', err && err.message ? err.message : err);
 });
-process.on('unhandledRejection', (reason, promise) => {
-  console.error('SERVER UNHANDLED REJECTION PREVENTED CRASH:', reason);
+process.on('unhandledRejection', (reason) => {
+  console.error('SERVER UNHANDLED REJECTION PREVENTED CRASH:', reason && reason.message ? reason.message : reason);
 });
 
 const path = require('path');
@@ -10,12 +10,50 @@ require('dotenv').config({ path: path.join(__dirname, 'env', '.env') });
 const express = require('express');
 const compression = require('compression');
 const { db, dbReady, getEstimatedUnitCost, syncAndRepairInventoryUnitCosts, resolveMenuItemImage } = require('./db.cjs');
-const jwt = require('jsonwebtoken');
-const { hashPassword, verifyPassword } = require('./src/cryptoHelper.cjs');
+const { hashPassword, verifyPasswordDetailed } = require('./src/cryptoHelper.cjs');
+const {
+  isSecureRequest,
+  validatePasswordStrength
+} = require('./lib/security/cryptoWeb.js');
+const {
+  ORG_WIDE_ELIGIBLE_ROLES,
+  PERMISSIONS,
+  authorize,
+  canAssignRole,
+  getPermissionsForRole,
+  hasPermission,
+  normalizeRoleKey
+} = require('./lib/security/rbac.js');
+const {
+  filterEmployeesMapForUser,
+  filterRowsByUserBranch,
+  getSecurityHeaders,
+  sanitizeEmployeePublicProfile,
+  validateSafePdfUpload,
+  verifyAggregatorWebhookRequest,
+  verifyImageMagicBytes,
+  verifyTelegramWebhookRequest
+} = require('./lib/security/containment.js');
+const { resolveContainedFilePath } = require('./lib/security/nodePathGuard.cjs');
+const {
+  adminResetEmployeePassword,
+  appendSecurityAudit,
+  authenticateHttpRequest,
+  bootstrapInitialOwner,
+  changeUserPassword,
+  enrollTotpMfa,
+  loginWithPassword,
+  logoutAuthSession,
+  refreshAuthSession,
+  verifyAndActivateTotpMfa
+} = require('./lib/security/sessionEngine.js');
 const XLSX = require('xlsx');
 const fs = require('fs');
 const multer = require('multer');
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024, files: 1 }
+});
 function getPDFDocument() {
   return require('pdfkit');
 }
@@ -23,8 +61,45 @@ function getPdfParser() {
   return require('pdf-parse');
 }
 
-const JWT_SECRET = process.env.JWT_SECRET || 'badi_katori_secret_key_12345';
+const sqliteDbAdapter = {
+  first: async (sql, params = []) => db.prepare(sql).get(...params) || null,
+  all: async (sql, params = []) => db.prepare(sql).all(...params),
+  run: async (sql, params = []) => db.prepare(sql).run(...params)
+};
+
+function requirePerm(req, res, permission, requestedStore = null) {
+  const auth = authorize(req.user, permission, { requestedStore });
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return null;
+  }
+  return auth;
+}
+
+function resolveClientIp(req) {
+  if (process.env.TRUST_PROXY === 'true' && req.headers['x-forwarded-for']) {
+    return String(req.headers['x-forwarded-for']).split(',')[0].trim();
+  }
+  return String((req.socket && req.socket.remoteAddress) || req.ip || 'unknown');
+}
+
+const ALLOWED_ORIGINS = new Set(
+  [
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'https://chinese-wala-adit.evania-digital.workers.dev',
+    ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map((s) => s.trim()) : [])
+  ].filter(Boolean)
+);
+
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  return /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+}
+
 const app = express();
+app.disable('x-powered-by');
 const PORT = process.env.PORT || 3000;
 const isServerlessRuntime = Boolean(process.env.VERCEL || process.env.NOW_REGION || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.NEXT_RUNTIME || require.main !== module);
 let _ioServer = null;
@@ -47,47 +122,33 @@ app.use((req, res, next) => ensureServerReady().then(() => next()).catch(next));
 // Enable HTTP GZIP response compression for fast data transfer
 app.use(compression());
 
-// Security: In-Memory Request Rate Limiter (Firewall)
+// Security: In-Memory Request Rate Limiter (spoof-resistant remote address key)
 const ipRequestCounts = new Map();
-const RATE_LIMIT_WINDOW = 60 * 1000; // 1 minute
-const MAX_REQUESTS = 10000; // Raised limit per minute
-
-// Security: Failed Login Trackers (Lockout disabled)
-const failedLogins = new Map();
+const RATE_LIMIT_WINDOW = 60 * 1000;
+const MAX_REQUESTS = 1000;
 
 function bruteForceCheck(req, res, next) {
   next();
 }
 
-function registerFailedLogin(ip) {
-  // Lockout disabled
-}
-
-function clearFailedLogin(ip) {
-  // Lockout disabled
-}
-
-
-// Middleware
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+// Middleware with rawBody capture for HMAC webhook signature verification
+app.use(express.json({
+  limit: '10mb',
+  verify: (req, res, buf) => {
+    req.rawBody = buf ? buf.toString('utf8') : '';
+  }
+}));
+app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
 // Rate-limiting Firewall Middleware
 app.use((req, res, next) => {
-  const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
-  if (ip.includes('127.0.0.1') || ip.includes('::1') || ip.includes('localhost')) {
-    return next();
-  }
+  const ip = resolveClientIp(req);
   const now = Date.now();
-  if (!ipRequestCounts.has(ip)) {
-    ipRequestCounts.set(ip, []);
-  }
-  const timestamps = ipRequestCounts.get(ip);
-  const activeTimestamps = timestamps.filter(t => now - t < RATE_LIMIT_WINDOW);
+  const timestamps = ipRequestCounts.get(ip) || [];
+  const activeTimestamps = timestamps.filter((t) => now - t < RATE_LIMIT_WINDOW);
   if (activeTimestamps.length >= MAX_REQUESTS) {
     return res.status(429).json({
-      error: "Too many requests. Please try again later.",
-      message: "Rate limit exceeded. Firewall protection block active."
+      error: 'Too many requests. Please try again later.'
     });
   }
   activeTimestamps.push(now);
@@ -95,52 +156,68 @@ app.use((req, res, next) => {
   next();
 });
 
-// CORS and Security Headers Middleware
+// Strict Origin Allowlist CORS and OWASP Security Headers Middleware
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, x-user-role, authorization, x-store-name');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  
-  // High Security Headers
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
-  res.setHeader('X-XSS-Protection', '1; mode=block');
-  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
-  
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
+  } else if (origin && req.method === 'OPTIONS') {
+    return res.status(403).end();
+  }
+  res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Store-Name, X-Bootstrap-Token');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+
+  const secHeaders = getSecurityHeaders({ isHttps: isSecureRequest(req) });
+  for (const [k, v] of Object.entries(secHeaders)) {
+    res.setHeader(k, v);
+  }
+
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
   }
   next();
 });
 
+// Block sensitive repo/hidden/database paths unconditionally on static handler
+app.use((req, res, next) => {
+  const p = String(req.path || '').toLowerCase();
+  if (
+    p.includes('/.') ||
+    p.startsWith('/env') ||
+    p.startsWith('/vps_backups') ||
+    p.startsWith('/docs_and_backups') ||
+    p.startsWith('/handbook') ||
+    /\.(db|db-wal|db-shm|sqlite|env|cjs|bak|pem|key|sql)$/.test(p)
+  ) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
+  next();
+});
+
 app.use(express.static(path.join(__dirname, 'dist'), {
-  setHeaders: (res, filePath) => {
+  dotfiles: 'deny',
+  setHeaders: (res) => {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   }
 }));
 
 app.use(express.static(path.join(__dirname, 'public'), {
-  setHeaders: (res, filePath) => {
+  dotfiles: 'deny',
+  setHeaders: (res) => {
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   }
 }));
 
-app.use(express.static(__dirname, {
-  setHeaders: (res, filePath) => {
-    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  }
-}));
-
-
-
-// API: Get Environment Variables Config (Public)
+// API: Get Environment Variables Config (Public, non-secret metadata only)
 app.get('/api/config', (req, res) => {
   res.json({
     supplierPhone: process.env.SUPPLIER_PHONE || '+91 99786 73137',
-    supplierEmail: process.env.SUPPLIER_EMAIL || 'supplies@badikatori.com',
+    supplierEmail: process.env.SUPPLIER_EMAIL || 'supplies@chinesewala.com',
     supplierName: process.env.SUPPLIER_NAME || 'GM Supplies',
-    realtimeSocket: !isServerlessRuntime
+    realtimeSocket: !isServerlessRuntime,
+    authRequired: true
   });
 });
 
@@ -180,54 +257,39 @@ function getStateVersionLocal() {
 }
 
 app.get('/api/state-version', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.MENU_READ);
+  if (!auth) return;
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  res.json({ version: getStateVersionLocal() });
+  res.json({ version: `${getStateVersionLocal()}:${auth.roleKey}:${auth.store}` });
 });
 
-// API: Get Consolidated State
+// API: Get Consolidated State (strictly authenticated, branch-scoped, zero password hashes)
 app.get('/api/state', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-    const stateVersion = getStateVersionLocal();
+    const stateVersion = `${getStateVersionLocal()}:${auth.roleKey}:${auth.store}`;
     const knownVersion = req.query && req.query.knownVersion ? String(req.query.knownVersion) : '';
     if (knownVersion && knownVersion === stateVersion) {
       return res.json({ unchanged: true, version: stateVersion });
     }
-    // 1. Employees
-    const empRows = db.prepare('SELECT * FROM employees').all();
-    const employees = {};
-    for (const row of empRows) {
-      employees[row.id] = {
-        id: row.id,
-        name: row.name,
-        role: row.role,
-        mobile: row.mobile,
-        shiftStart: row.shiftStart,
-        roleKey: row.roleKey,
-        password: row.password,
-        status: row.status,
-        store: row.store,
-        activePunch: row.activePunch ? JSON.parse(row.activePunch) : null,
-        history: row.history ? JSON.parse(row.history) : []
-      };
-    }
 
-    // 2. Leave Requests
-    const leaveRequests = db.prepare('SELECT * FROM leave_requests').all();
+    const canReadFinance = hasPermission(req.user, PERMISSIONS.FINANCE_READ);
+    const canReadProcurement = hasPermission(req.user, PERMISSIONS.PROCUREMENT_READ);
+    const canReadCustomers = hasPermission(req.user, PERMISSIONS.CUSTOMER_READ);
 
+    // 1. Employees (explicit column allowlist — never query or serialize password)
+    const empRows = db.prepare('SELECT id, name, role, mobile, shiftStart, roleKey, status, store, activePunch, history FROM employees').all();
+    const employees = filterEmployeesMapForUser(empRows, req.user);
 
+    // 2-9. Operations & branch-scoped tables
+    const leaveRequests = filterRowsByUserBranch(db.prepare('SELECT * FROM leave_requests').all(), req.user, 'store');
+    const sops = filterRowsByUserBranch(db.prepare('SELECT * FROM sops').all(), req.user, 'store');
+    const inventory = filterRowsByUserBranch(db.prepare('SELECT * FROM inventory').all(), req.user, 'store');
+    const wastage = filterRowsByUserBranch(db.prepare('SELECT * FROM wastage').all(), req.user, 'store');
 
-    // 4. SOPs
-    const sops = db.prepare('SELECT * FROM sops').all();
-
-    // 5. Inventory
-    const inventory = db.prepare('SELECT * FROM inventory').all();
-
-    // 6. Wastage
-    const wastage = db.prepare('SELECT * FROM wastage').all();
-
-    // 7. Checklists
-    const checklistRows = db.prepare('SELECT * FROM checklists').all();
+    const checklistRows = filterRowsByUserBranch(db.prepare('SELECT * FROM checklists').all(), req.user, 'store');
     const checklists = checklistRows.map(row => ({
       id: row.id,
       type: row.type,
@@ -239,10 +301,8 @@ app.get('/api/state', authenticateToken, (req, res) => {
       photo: row.photo || null
     }));
 
-    // 8. EOD Reports
-    const eodReports = db.prepare('SELECT * FROM eod_reports').all();
+    const eodReports = filterRowsByUserBranch(db.prepare('SELECT * FROM eod_reports').all(), req.user, 'store');
 
-    // 9. Recipes
     const recipesRaw = db.prepare('SELECT * FROM recipes').all();
     const recipes = recipesRaw.map(row => ({
       id: row.id,
@@ -254,36 +314,43 @@ app.get('/api/state', authenticateToken, (req, res) => {
       retailPrice: row.retailPrice
     }));
 
-    // 10. Product Sales (no short date expiration; bounded window)
-    const productSales = db.prepare('SELECT * FROM product_sales ORDER BY date DESC LIMIT 1500').all();
-
-    // 11. POS Specific Tables
+    // 10. Product Sales & 11. POS Specific Tables (branch-scoped & role-minimized)
+    const productSales = filterRowsByUserBranch(db.prepare('SELECT * FROM product_sales ORDER BY date DESC LIMIT 1500').all(), req.user, 'store');
     const posProducts = db.prepare('SELECT * FROM pos_products').all();
     const posModifiers = db.prepare('SELECT * FROM pos_modifiers').all();
-    const posCustomers = db.prepare('SELECT * FROM pos_customers').all();
-    const posTables = db.prepare('SELECT * FROM pos_tables').all();
+    const posCustomers = canReadCustomers ? db.prepare('SELECT * FROM pos_customers').all() : [];
+    const posTables = filterRowsByUserBranch(db.prepare('SELECT * FROM pos_tables').all(), req.user, 'store');
     const posCoupons = db.prepare('SELECT * FROM pos_coupons').all();
-    const posOrders = db.prepare('SELECT * FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000').all();
-    
-    const posOrderItems = db.prepare(`
+    const posOrders = filterRowsByUserBranch(db.prepare('SELECT * FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000').all(), req.user, 'store');
+
+    const allowedOrderIds = new Set(posOrders.map(o => o.id));
+    const posOrderItemsRaw = db.prepare(`
       SELECT oi.* FROM pos_order_items oi
       WHERE oi.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000)
     `).all();
+    const posOrderItems = auth.store === 'All'
+      ? posOrderItemsRaw
+      : posOrderItemsRaw.filter(oi => allowedOrderIds.has(oi.orderId));
 
-    const posKitchenOrders = db.prepare(`
+    const posKitchenOrders = filterRowsByUserBranch(db.prepare(`
       SELECT ko.* FROM pos_kitchen_orders ko
       WHERE ko.status IN ('Pending', 'In Progress', 'Ready')
          OR ko.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 300)
-    `).all();
+    `).all(), req.user, 'store');
 
-    const posAuditLogs = db.prepare("SELECT * FROM pos_audit_logs ORDER BY timestamp DESC LIMIT 200").all();
-    const posStockMovement = db.prepare('SELECT * FROM pos_stock_movement ORDER BY timestamp DESC LIMIT 500').all();
-    const purchases = db.prepare('SELECT * FROM purchases ORDER BY date DESC LIMIT 1500').all();
-    const expenses = db.prepare('SELECT * FROM expenses ORDER BY date DESC LIMIT 1500').all();
+    const posAuditLogsRaw = db.prepare("SELECT * FROM pos_audit_logs ORDER BY timestamp DESC LIMIT 200").all();
+    const posAuditLogs = auth.store === 'All' ? posAuditLogsRaw : filterRowsByUserBranch(posAuditLogsRaw, req.user, 'store');
+    const posStockMovement = filterRowsByUserBranch(db.prepare('SELECT * FROM pos_stock_movement ORDER BY timestamp DESC LIMIT 500').all(), req.user, 'store');
+    const purchases = canReadProcurement
+      ? filterRowsByUserBranch(db.prepare('SELECT * FROM purchases ORDER BY date DESC LIMIT 1500').all(), req.user, 'store')
+      : [];
+    const expenses = canReadFinance
+      ? filterRowsByUserBranch(db.prepare('SELECT * FROM expenses ORDER BY date DESC LIMIT 1500').all(), req.user, 'store')
+      : [];
 
     const topSellingByStore = {};
     try {
-      const stores = ["ADIT CAMPUS", "LP SAVANI", "GAURAV PATH", "SUDAMA CHOWK"];
+      const stores = auth.store === 'All' ? ["ADIT CAMPUS", "LP SAVANI", "GAURAV PATH", "SUDAMA CHOWK"] : [auth.store];
       stores.forEach(st => { topSellingByStore[st] = []; });
 
       const topRows = db.prepare(`
@@ -332,22 +399,32 @@ app.get('/api/state', authenticateToken, (req, res) => {
     });
   } catch (err) {
     console.error('Error fetching state:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to retrieve state.' });
   }
 });
 
 
 // API: Employees
-app.post('/api/employees', authenticateToken, (req, res) => {
+app.post('/api/employees', authenticateToken, async (req, res) => {
   try {
-    const { id, name, mobile, role, shiftStart, roleKey, password, status, store, activePunch, history, salary } = req.body;
-    
-    // Check mobile uniqueness
+    const { id, name, mobile, role, shiftStart, roleKey, password, status, store, activePunch, history, salary } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.STAFF_WRITE, store || null);
+    if (!auth) return;
+    const requestedRole = normalizeRoleKey(roleKey || role || 'cashier');
+    if (!canAssignRole(auth.roleKey, requestedRole)) {
+      return res.status(403).json({ error: 'Forbidden: cannot create an account with equal or higher privileges.' });
+    }
+    const pwStrength = validatePasswordStrength(String(password || ''), { minLength: 10 });
+    if (!pwStrength.ok) {
+      return res.status(400).json({ error: pwStrength.error });
+    }
+
     const checkMobile = db.prepare('SELECT COUNT(*) as count FROM employees WHERE mobile = ?').get(mobile);
     if (checkMobile.count > 0) {
       return res.status(400).json({ error: 'This mobile number is already registered.' });
     }
 
+    const assignedStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
     db.prepare(`
       INSERT INTO employees (id, name, role, mobile, shiftStart, roleKey, password, status, store, activePunch, history, salary)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -358,123 +435,163 @@ app.post('/api/employees', authenticateToken, (req, res) => {
       mobile,
       shiftStart,
       roleKey,
-      hashPassword(password || ''),
+      hashPassword(String(password).trim()),
       status || 'Active',
-      store || 'ADIT CAMPUS',
+      assignedStore,
       activePunch ? JSON.stringify(activePunch) : null,
       JSON.stringify(history || []),
       salary || 0
     );
+    await appendSecurityAudit({ dbAdapter: sqliteDbAdapter, action: 'EMPLOYEE_CREATED', user: req.user, resourceType: 'employee', resourceId: id, result: 'SUCCESS', details: { roleKey, store: assignedStore }, ip: resolveClientIp(req) });
     res.json({ success: true });
   } catch (err) {
     console.error('Error creating employee:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to create employee.' });
   }
 });
 
-app.put('/api/employees/:id/status', authenticateToken, (req, res) => {
+app.put('/api/employees/:id/status', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
-    const { status } = req.body;
+    const targetEmp = db.prepare('SELECT id, roleKey, store FROM employees WHERE id = ?').get(id);
+    if (!targetEmp) return res.status(404).json({ error: 'Employee not found.' });
+    const auth = requirePerm(req, res, PERMISSIONS.STAFF_WRITE, targetEmp.store);
+    if (!auth) return;
+    if (String(targetEmp.id) !== String(req.user.id) && !canAssignRole(auth.roleKey, targetEmp.roleKey)) {
+      return res.status(403).json({ error: 'Forbidden: cannot modify status of peer or higher privilege account.' });
+    }
+    const { status } = req.body || {};
     if (status === 'Deactivated') {
-      db.prepare('UPDATE employees SET status = ?, activePunch = NULL WHERE id = ?').run(status, id);
+      db.prepare('UPDATE employees SET status = ?, activePunch = NULL, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?').run(status, id);
+      try {
+        db.prepare('UPDATE sessions SET revoked_at = ?, revoke_reason = ? WHERE user_id = ? AND revoked_at IS NULL').run(new Date().toISOString(), 'deactivated', id);
+      } catch (e) {}
     } else {
       db.prepare('UPDATE employees SET status = ? WHERE id = ?').run(status, id);
     }
     res.json({ success: true });
   } catch (err) {
     console.error('Error updating employee status:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to update employee status.' });
   }
 });
 
-app.put('/api/employees/:id/reset-password', authenticateToken, (req, res) => {
+app.put('/api/employees/:id/reset-password', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
-    db.prepare('UPDATE employees SET password = "" WHERE id = ?').run(id);
-    res.json({ success: true });
+    const resetRes = await adminResetEmployeePassword({
+      actor: req.user,
+      targetEmpId: id,
+      newPassword: req.body && req.body.newPassword,
+      dbAdapter: sqliteDbAdapter,
+      hashPasswordFn: async (pw) => hashPassword(pw),
+      ip: resolveClientIp(req)
+    });
+    res.status(resetRes.status).json(resetRes.body);
   } catch (err) {
     console.error('Error resetting password:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to reset password.' });
   }
 });
 
 app.post('/api/employees/punch-in', authenticateToken, (req, res) => {
   try {
-    const { empId, activePunch } = req.body;
-    db.prepare('UPDATE employees SET activePunch = ? WHERE id = ?').run(JSON.stringify(activePunch), empId);
+    const { empId, activePunch } = req.body || {};
+    const targetId = String(empId || req.user.id || '');
+    const targetEmp = db.prepare('SELECT id, store FROM employees WHERE id = ?').get(targetId);
+    if (!targetEmp) return res.status(404).json({ error: 'Employee not found.' });
+    const perm = targetId === req.user.id ? PERMISSIONS.STAFF_SELF_ATTENDANCE : PERMISSIONS.STAFF_WRITE;
+    const auth = requirePerm(req, res, perm, targetEmp.store);
+    if (!auth) return;
+    db.prepare('UPDATE employees SET activePunch = ? WHERE id = ?').run(JSON.stringify(activePunch), targetId);
     res.json({ success: true });
   } catch (err) {
     console.error('Error logging punch-in:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to record punch-in.' });
   }
 });
 
 app.post('/api/employees/punch-out', authenticateToken, (req, res) => {
   try {
-    const { empId, history } = req.body;
-    db.prepare('UPDATE employees SET activePunch = NULL, history = ? WHERE id = ?').run(JSON.stringify(history), empId);
+    const { empId, history } = req.body || {};
+    const targetId = String(empId || req.user.id || '');
+    const targetEmp = db.prepare('SELECT id, store FROM employees WHERE id = ?').get(targetId);
+    if (!targetEmp) return res.status(404).json({ error: 'Employee not found.' });
+    const perm = targetId === req.user.id ? PERMISSIONS.STAFF_SELF_ATTENDANCE : PERMISSIONS.STAFF_WRITE;
+    const auth = requirePerm(req, res, perm, targetEmp.store);
+    if (!auth) return;
+    db.prepare('UPDATE employees SET activePunch = NULL, history = ? WHERE id = ?').run(JSON.stringify(history), targetId);
     res.json({ success: true });
   } catch (err) {
     console.error('Error logging punch-out:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to record punch-out.' });
   }
 });
 
 app.post('/api/employees/:id/attendance-log', authenticateToken, (req, res) => {
   try {
     const { id } = req.params;
-    const { date, punchIn, punchOut, hours, status, device, location, salary } = req.body;
-    
-    const row = db.prepare('SELECT history FROM employees WHERE id = ?').get(id);
+    const { date, punchIn, punchOut, hours, status, device, location, salary } = req.body || {};
+
+    const row = db.prepare('SELECT store, history FROM employees WHERE id = ?').get(id);
     if (!row) {
       return res.status(404).json({ error: 'Employee not found' });
     }
+    const auth = requirePerm(req, res, PERMISSIONS.STAFF_WRITE, row.store);
+    if (!auth) return;
     const history = row.history ? JSON.parse(row.history) : [];
-    
+
     history.unshift({
       date,
       punchIn,
       punchOut,
-      hours: hours.toString(),
+      hours: String(hours || 0),
       status: status || 'Normal',
       salary: parseFloat(salary) || 0,
       device: device || 'Manual Entry',
       location: location || 'Branch Store'
     });
-    
+
     db.prepare('UPDATE employees SET history = ? WHERE id = ?').run(JSON.stringify(history), id);
     res.json({ success: true });
   } catch (err) {
     console.error('Error logging manual shift:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to log attendance.' });
   }
 });
 
 // API: Leave Requests
 app.post('/api/leave-requests', authenticateToken, (req, res) => {
   try {
-    const { id, empId, name, store, date, reason, status } = req.body;
+    const { id, name, store, date, reason } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.STAFF_SELF_ATTENDANCE, store || null);
+    if (!auth) return;
+    const empId = hasPermission(req.user, PERMISSIONS.STAFF_WRITE) && req.body.empId ? req.body.empId : req.user.id;
+    const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
     db.prepare(`
       INSERT INTO leave_requests (id, empId, name, store, date, reason, status)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, empId, name, store, date, reason, status || 'PENDING');
+    `).run(id, empId, name || req.user.name, targetStore, date, reason, 'PENDING');
     res.json({ success: true });
   } catch (err) {
     console.error('Error creating leave request:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to create leave request.' });
   }
 });
 
 app.put('/api/leave-requests/:id/status', authenticateToken, (req, res) => {
   try {
     const { id } = req.params;
-    const { status } = req.body;
+    const row = db.prepare('SELECT store FROM leave_requests WHERE id = ?').get(id);
+    const auth = requirePerm(req, res, PERMISSIONS.STAFF_LEAVE_APPROVE, row ? row.store : null);
+    if (!auth) return;
+    if (!row) return res.status(404).json({ error: 'Leave request not found' });
+    const { status } = req.body || {};
     db.prepare('UPDATE leave_requests SET status = ? WHERE id = ?').run(status, id);
     res.json({ success: true });
   } catch (err) {
     console.error('Error updating leave status:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to update leave status.' });
   }
 });
 
@@ -483,79 +600,99 @@ app.put('/api/leave-requests/:id/status', authenticateToken, (req, res) => {
 // API: SOPs
 app.post('/api/sops', authenticateToken, (req, res) => {
   try {
-    const { id, title, dept, priority, freq, instructions, assignedTo, store, status, completionPct, dueDate } = req.body;
+    const { id, title, dept, priority, freq, instructions, assignedTo, store, status, completionPct, dueDate } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.SOP_WRITE, store || null);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
     db.prepare(`
       INSERT INTO sops (id, title, dept, priority, freq, instructions, assignedTo, store, status, completionPct, dueDate)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, title, dept, priority, freq, instructions, assignedTo, store, status, completionPct, dueDate);
+    `).run(id, title, dept, priority, freq, instructions, assignedTo, targetStore, status, completionPct, dueDate);
     res.json({ success: true });
   } catch (err) {
     console.error('Error creating SOP:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to create SOP.' });
   }
 });
 
 app.put('/api/sops/:id/status', authenticateToken, (req, res) => {
   try {
     const { id } = req.params;
-    const { status, completionPct } = req.body;
+    const row = db.prepare('SELECT store FROM sops WHERE id = ?').get(id);
+    const auth = requirePerm(req, res, PERMISSIONS.SOP_WRITE, row ? row.store : null);
+    if (!auth) return;
+    if (!row) return res.status(404).json({ error: 'SOP not found' });
+    const { status, completionPct } = req.body || {};
     db.prepare('UPDATE sops SET status = ?, completionPct = ? WHERE id = ?').run(status, completionPct, id);
     res.json({ success: true });
   } catch (err) {
     console.error('Error updating SOP status:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to update SOP status.' });
   }
 });
 
 // API: Inventory
 app.post('/api/inventory', authenticateToken, (req, res) => {
   try {
-    const { id, label, category, stock, unit, reorder, unitCost, expiryDate, store, status } = req.body;
+    const { id, label, category, stock, unit, reorder, unitCost, expiryDate, store, status } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.INVENTORY_ADJUST, store || null);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
     const finalCost = (parseFloat(unitCost) > 0) ? parseFloat(unitCost) : getEstimatedUnitCost(label, category, unit);
     db.prepare(`
       INSERT INTO inventory (id, label, category, stock, unit, reorder, unitCost, expiryDate, store, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, label, category, stock, unit, reorder, finalCost, expiryDate, store, status);
+    `).run(id, label, category, stock, unit, reorder, finalCost, expiryDate, targetStore, status);
     res.json({ success: true });
   } catch (err) {
     console.error('Error adding inventory:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to add inventory item.' });
   }
 });
 
 app.put('/api/inventory/:id/adjust', authenticateToken, (req, res) => {
   try {
     const { id } = req.params;
-    const { stock, status } = req.body;
+    const existing = db.prepare('SELECT store FROM inventory WHERE id = ?').get(id);
+    const auth = requirePerm(req, res, PERMISSIONS.INVENTORY_ADJUST, existing ? existing.store : null);
+    if (!auth) return;
+    if (!existing) return res.status(404).json({ error: 'Inventory item not found' });
+    const { stock, status } = req.body || {};
     db.prepare('UPDATE inventory SET stock = ?, status = ? WHERE id = ?').run(stock, status, id);
     res.json({ success: true });
   } catch (err) {
     console.error('Error adjusting stock:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to adjust inventory.' });
   }
 });
 
 app.put('/api/inventory/:id/edit', authenticateToken, (req, res) => {
   try {
     const { id } = req.params;
-    const { label, category, stock, unit, reorder, unitCost, expiryDate, status } = req.body;
+    const existing = db.prepare('SELECT store FROM inventory WHERE id = ?').get(id);
+    const auth = requirePerm(req, res, PERMISSIONS.INVENTORY_ADJUST, existing ? existing.store : null);
+    if (!auth) return;
+    if (!existing) return res.status(404).json({ error: 'Inventory item not found' });
+    const { label, category, stock, unit, reorder, unitCost, expiryDate, status } = req.body || {};
     const finalCost = (parseFloat(unitCost) > 0) ? parseFloat(unitCost) : getEstimatedUnitCost(label, category, unit);
     db.prepare('UPDATE inventory SET label = ?, category = ?, stock = ?, unit = ?, reorder = ?, unitCost = ?, expiryDate = ?, status = ? WHERE id = ?')
       .run(label, category, stock, unit, reorder, finalCost, expiryDate, status, id);
     res.json({ success: true });
   } catch (err) {
     console.error('Error editing inventory:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to edit inventory.' });
   }
 });
 
 app.post('/api/inventory/repair-costs', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.INVENTORY_ADJUST);
+    if (!auth) return;
     const count = syncAndRepairInventoryUnitCosts();
     res.json({ success: true, repaired: count });
   } catch (err) {
     console.error('Error repairing inventory costs:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to repair inventory costs.' });
   }
 });
 
@@ -565,11 +702,9 @@ app.post('/api/inventory/upload-excel', authenticateToken, upload.single('file')
     if (!file) {
       return res.status(400).json({ error: 'No file uploaded.' });
     }
-
-    let targetStore = req.user.store;
-    if (req.user.role === 'owner') {
-      targetStore = req.body.store || 'ADIT CAMPUS';
-    }
+    const auth = requirePerm(req, res, PERMISSIONS.INVENTORY_ADJUST, (req.body && req.body.store) || null);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? ((req.body && req.body.store) || 'ADIT CAMPUS') : auth.store;
     console.log(`Processing uploaded Excel inventory for store: ${targetStore}`);
 
     const workbook = XLSX.read(file.buffer, { type: 'buffer' });
@@ -739,15 +874,14 @@ app.post('/api/inventory/upload-excel', authenticateToken, upload.single('file')
 
 app.post('/api/inventory/batch-update', authenticateToken, (req, res) => {
   try {
-    const { updates, store } = req.body;
+    const { updates, store } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.INVENTORY_ADJUST, store || null);
+    if (!auth) return;
     if (!updates || !Array.isArray(updates)) {
       return res.status(400).json({ error: 'Invalid updates array.' });
     }
 
-    let targetStore = req.user.store;
-    if (req.user.role === 'owner') {
-      targetStore = store || 'ADIT CAMPUS';
-    }
+    const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
     console.log(`Processing batch inventory update for store: ${targetStore}`);
 
     const checkStmt = db.prepare('SELECT id FROM inventory WHERE store = ? AND label = ?');
@@ -818,38 +952,42 @@ app.post('/api/inventory/batch-update', authenticateToken, (req, res) => {
   }
 });
 
-app.post('/api/inventory/clear', authenticateToken, (req, res) => {
+app.post('/api/inventory/clear', authenticateToken, async (req, res) => {
   try {
-    let targetStore = req.user.store;
-    if (req.user.role === 'owner') {
-      targetStore = req.query.store || req.body.store;
-    }
-    
+    const requestedStore = (req.query && req.query.store) || (req.body && req.body.store) || null;
+    const auth = requirePerm(req, res, PERMISSIONS.INVENTORY_CLEAR, requestedStore);
+    if (!auth) return;
+    const targetStore = auth.store;
+
     if (!targetStore) {
       return res.status(400).json({ error: 'Store parameter is required' });
     }
-    
+
     if (targetStore === 'All') {
       db.prepare("UPDATE inventory SET stock = 0, status = 'OUT OF STOCK'").run();
     } else {
       db.prepare("UPDATE inventory SET stock = 0, status = 'OUT OF STOCK' WHERE store = ?").run(targetStore);
     }
-    
+
+    await appendSecurityAudit({ dbAdapter: sqliteDbAdapter, action: 'INVENTORY_CLEARED', user: req.user, resourceType: 'inventory', result: 'SUCCESS', details: { store: targetStore }, ip: resolveClientIp(req) });
     res.json({ success: true, message: `Inventory cleared for store: ${targetStore}` });
   } catch (err) {
     console.error('Error clearing inventory:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to clear inventory.' });
   }
 });
 
 // API: Purchases
 app.post('/api/purchases', authenticateToken, (req, res) => {
   try {
-    const { itemId, qty, unitCost, supplier, store } = req.body;
+    const { itemId, qty, unitCost, supplier, store } = req.body || {};
     const item = db.prepare('SELECT * FROM inventory WHERE id = ?').get(itemId);
+    const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_CREATE, (item && item.store) || store || null);
+    if (!auth) return;
     if (!item) {
       return res.status(404).json({ error: 'Inventory item not found' });
     }
+    const targetStore = item.store || (auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store);
 
     const currentStock = item.stock || 0;
     const currentUnitCost = item.unitCost || 0;
@@ -870,13 +1008,13 @@ app.post('/api/purchases', authenticateToken, (req, res) => {
     db.prepare(`
       INSERT INTO purchases (id, itemId, itemName, qty, unit, unitCost, totalCost, date, store, supplier)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(purchaseId, itemId, item.label, parseInt(qty), item.unit, parseFloat(unitCost), totalCost, dateStr, store, supplier);
+    `).run(purchaseId, itemId, item.label, parseInt(qty), item.unit, parseFloat(unitCost), totalCost, dateStr, targetStore, supplier);
 
     // Insert P&L transaction
     db.prepare(`
       INSERT INTO transactions (id, branch_id, type, category, amount, date)
       VALUES (?, ?, 'expense', 'Packaging', ?, ?)
-    `).run(`pur-${purchaseId}`, store, totalCost, dateStr);
+    `).run(`pur-${purchaseId}`, targetStore, totalCost, dateStr);
 
     // Log stock movement
     db.prepare(`
@@ -885,73 +1023,85 @@ app.post('/api/purchases', authenticateToken, (req, res) => {
     `).run(
       `sm-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
       itemId, item.label, parseInt(qty), 'IN', `Purchase entry: ${supplier}`,
-      new Date().toISOString(), store
+      new Date().toISOString(), targetStore
     );
 
     if (io) io.emit('pl_update');
     res.json({ success: true });
   } catch (err) {
     console.error('Error adding purchase:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to record purchase.' });
   }
 });
 
 // API: Expenses
 app.post('/api/expenses', authenticateToken, (req, res) => {
   try {
-    const { category, amount, date, store, description, paymentMethod } = req.body;
+    const { category, amount, date, store, description, paymentMethod } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.EXPENSE_WRITE, store || null);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
     const expenseId = 'exp-' + Date.now();
     const dateStr = date || new Date().toISOString().split('T')[0];
 
     db.prepare(`
       INSERT INTO expenses (id, category, amount, date, store, description, paymentMethod)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(expenseId, category, parseFloat(amount), dateStr, store, description, paymentMethod || 'Cash');
+    `).run(expenseId, category, parseFloat(amount), dateStr, targetStore, description, paymentMethod || 'Cash');
 
     // Insert P&L transaction
     db.prepare(`
       INSERT INTO transactions (id, branch_id, type, category, amount, date)
       VALUES (?, ?, 'expense', ?, ?, ?)
-    `).run(`exp-${expenseId}`, store, category, parseFloat(amount), dateStr);
+    `).run(`exp-${expenseId}`, targetStore, category, parseFloat(amount), dateStr);
 
     if (io) io.emit('pl_update');
     res.json({ success: true });
   } catch (err) {
     console.error('Error adding expense:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to add expense.' });
   }
 });
 
 app.put('/api/expenses/:id', authenticateToken, (req, res) => {
   try {
     const id = req.params.id;
-    const { category, amount, date, store, description, paymentMethod } = req.body;
+    const existing = db.prepare('SELECT store FROM expenses WHERE id = ?').get(id);
+    const auth = requirePerm(req, res, PERMISSIONS.EXPENSE_WRITE, existing ? existing.store : (req.body && req.body.store) || null);
+    if (!auth) return;
+    if (!existing) return res.status(404).json({ error: 'Expense not found' });
+    const { category, amount, date, store, description, paymentMethod } = req.body || {};
+    const targetStore = auth.store === 'All' ? (store || existing.store) : auth.store;
     const dateStr = date || new Date().toISOString().split('T')[0];
 
     db.prepare(`
       UPDATE expenses 
       SET category = ?, amount = ?, date = ?, store = ?, description = ?, paymentMethod = ?
       WHERE id = ?
-    `).run(category, parseFloat(amount), dateStr, store, description, paymentMethod || 'Cash', id);
+    `).run(category, parseFloat(amount), dateStr, targetStore, description, paymentMethod || 'Cash', id);
 
     // Update or re-insert corresponding transaction
     db.prepare(`
       UPDATE transactions 
       SET branch_id = ?, category = ?, amount = ?, date = ?
       WHERE id = ?
-    `).run(store, category, parseFloat(amount), dateStr, 'exp-' + id);
+    `).run(targetStore, category, parseFloat(amount), dateStr, 'exp-' + id);
 
     if (io) io.emit('pl_update');
     res.json({ success: true });
   } catch (err) {
     console.error('Error updating expense:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to update expense.' });
   }
 });
 
 app.delete('/api/expenses/:id', authenticateToken, (req, res) => {
   try {
     const id = req.params.id;
+    const existing = db.prepare('SELECT store FROM expenses WHERE id = ?').get(id);
+    const auth = requirePerm(req, res, PERMISSIONS.EXPENSE_WRITE, existing ? existing.store : null);
+    if (!auth) return;
+    if (!existing) return res.status(404).json({ error: 'Expense not found' });
     // Delete from expenses table
     db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
     // Delete corresponding transaction
@@ -960,17 +1110,18 @@ app.delete('/api/expenses/:id', authenticateToken, (req, res) => {
     res.json({ success: true });
   } catch (err) {
     console.error('Error deleting expense:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to delete expense.' });
   }
 });
 
 // Helper function to query, aggregate and calculate accounting P&L values
-function computePLReportData(user, query) {
+function computePLReportData(user, query, authorizedStore = null) {
   const { dateFilter, startDate, endDate, branch } = query;
-  
+
   // Server-side RBAC scoping derived strictly from authenticated user object
-  const userRole = user.role === 'owner' ? 'owner' : 'bm';
-  const userBranch = user.store || 'ADIT CAMPUS';
+  const roleKey = normalizeRoleKey(user && (user.normalizedRole || user.roleKey || user.role));
+  const isOrgWide = Boolean(roleKey && ORG_WIDE_ELIGIBLE_ROLES.has(roleKey) && String((user && user.store) || '') === 'All');
+  const userBranch = (user && user.store) || 'ADIT CAMPUS';
 
   const todayObj = new Date();
   const todayStr = `${todayObj.getFullYear()}-${String(todayObj.getMonth() + 1).padStart(2, '0')}-${String(todayObj.getDate()).padStart(2, '0')}`;
@@ -1039,9 +1190,9 @@ function computePLReportData(user, query) {
   }
 
   // Role-based scoping check
-  let activeBranch = branch || "All";
-  if (userRole === 'bm') {
-    activeBranch = userBranch || "ADIT CAMPUS";
+  let activeBranch = authorizedStore || branch || (isOrgWide ? "All" : userBranch);
+  if (!isOrgWide) {
+    activeBranch = userBranch;
   }
 
   let branchQuery = "";
@@ -1434,18 +1585,22 @@ function computePLReportData(user, query) {
 // API: Live P&L Statement Automation summary route
 app.get('/api/pl/live-summary', authenticateToken, (req, res) => {
   try {
-    const reportData = computePLReportData(req.user, req.query);
+    const auth = requirePerm(req, res, PERMISSIONS.FINANCE_READ, (req.query && req.query.branch) || null);
+    if (!auth) return;
+    const reportData = computePLReportData(req.user, req.query, auth.store);
     res.json(reportData);
   } catch (err) {
     console.error('Error generating live P&L data:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to generate live P&L summary.' });
   }
 });
 
 // GET /api/export/excel
 app.get('/api/export/excel', authenticateToken, (req, res) => {
   try {
-    const data = computePLReportData(req.user, req.query);
+    const auth = requirePerm(req, res, PERMISSIONS.PL_EXPORT, (req.query && req.query.branch) || null);
+    if (!auth) return;
+    const data = computePLReportData(req.user, req.query, auth.store);
     
     if (data.summary.totalSales === 0 && data.summary.totalExpenses === 0) {
       return res.status(400).json({ error: "No data available for export." });
@@ -1484,7 +1639,9 @@ app.get('/api/export/excel', authenticateToken, (req, res) => {
 // GET /api/export/csv
 app.get('/api/export/csv', authenticateToken, (req, res) => {
   try {
-    const data = computePLReportData(req.user, req.query);
+    const auth = requirePerm(req, res, PERMISSIONS.PL_EXPORT, (req.query && req.query.branch) || null);
+    if (!auth) return;
+    const data = computePLReportData(req.user, req.query, auth.store);
 
     if (data.summary.totalSales === 0 && data.summary.totalExpenses === 0) {
       return res.status(400).json({ error: "No data available for export." });
@@ -1517,7 +1674,9 @@ app.get('/api/export/csv', authenticateToken, (req, res) => {
 // GET /api/export/pdf
 app.get('/api/export/pdf', authenticateToken, (req, res) => {
   try {
-    const data = computePLReportData(req.user, req.query);
+    const auth = requirePerm(req, res, PERMISSIONS.PL_EXPORT, (req.query && req.query.branch) || null);
+    if (!auth) return;
+    const data = computePLReportData(req.user, req.query, auth.store);
 
     if (data.summary.totalSales === 0 && data.summary.totalExpenses === 0) {
       return res.status(400).json({ error: "No data available for export." });
@@ -1665,14 +1824,17 @@ function matchIngredientToInventory(ingName, storeInventory) {
 
 app.post('/api/wastage', authenticateToken, (req, res) => {
   try {
-    const { id, store, name, qty, unit, reason, date, cost, image, loggedBy } = req.body;
+    const { id, store, name, qty, unit, reason, date, cost, image, loggedBy } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.WASTAGE_WRITE, store || null);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
     db.prepare(`
       INSERT INTO wastage (id, store, name, qty, unit, reason, date, cost, image, loggedBy)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, store, name, qty, unit, reason, date, cost, image, loggedBy);
+    `).run(id, targetStore, name, qty, unit, reason, date, cost, image, req.user.name || loggedBy);
 
     // Decrement inventory stock
-    const invItem = db.prepare('SELECT id, stock FROM inventory WHERE store = ? AND label = ?').get(store, name);
+    const invItem = db.prepare('SELECT id, stock FROM inventory WHERE store = ? AND label = ?').get(targetStore, name);
     if (invItem) {
       const newStock = Math.max(0, invItem.stock - qty);
       db.prepare('UPDATE inventory SET stock = ? WHERE id = ?').run(newStock, invItem.id);
@@ -1681,7 +1843,7 @@ app.post('/api/wastage', authenticateToken, (req, res) => {
     res.json({ success: true });
   } catch (err) {
     console.error('Error recording wastage:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to record wastage.' });
   }
 });
 
@@ -1691,19 +1853,26 @@ app.post('/api/wastage/bulk', authenticateToken, (req, res) => {
     if (!Array.isArray(records)) {
       return res.status(400).json({ error: 'Payload must be an array of records.' });
     }
-    
+    for (const rec of records) {
+      const chk = requirePerm(req, res, PERMISSIONS.WASTAGE_WRITE, rec && rec.store ? rec.store : null);
+      if (!chk) return;
+    }
+    const baseAuth = requirePerm(req, res, PERMISSIONS.WASTAGE_WRITE);
+    if (!baseAuth) return;
+
     const stmt = db.prepare(`
       INSERT INTO wastage (id, store, name, qty, unit, reason, date, cost, image, loggedBy)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    
+
     // Execute inserts inside a transaction
     db.exec('BEGIN TRANSACTION');
     try {
       for (const rec of records) {
+        const targetStore = baseAuth.store === 'All' ? rec.store : baseAuth.store;
         stmt.run(
           rec.id,
-          rec.store,
+          targetStore,
           rec.name,
           Number(rec.qty),
           rec.unit,
@@ -1711,11 +1880,11 @@ app.post('/api/wastage/bulk', authenticateToken, (req, res) => {
           rec.date,
           Number(rec.cost),
           rec.image || null,
-          rec.loggedBy
+          req.user.name || rec.loggedBy
         );
 
         // Decrement inventory stock
-        const invItem = db.prepare('SELECT id, stock FROM inventory WHERE store = ? AND label = ?').get(rec.store, rec.name);
+        const invItem = db.prepare('SELECT id, stock FROM inventory WHERE store = ? AND label = ?').get(targetStore, rec.name);
         if (invItem) {
           const newStock = Math.max(0, invItem.stock - Number(rec.qty));
           db.prepare('UPDATE inventory SET stock = ? WHERE id = ?').run(newStock, invItem.id);
@@ -1726,11 +1895,11 @@ app.post('/api/wastage/bulk', authenticateToken, (req, res) => {
       db.exec('ROLLBACK');
       throw transactionErr;
     }
-    
+
     res.json({ success: true, count: records.length });
   } catch (err) {
     console.error('Error recording bulk wastage:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to record bulk wastage.' });
   }
 });
 
@@ -1738,8 +1907,10 @@ app.delete('/api/wastage/:id', authenticateToken, (req, res) => {
   try {
     const { id } = req.params;
 
-    // Get wastage details to restore inventory stock
+    // Get wastage details to verify branch & restore inventory stock
     const rec = db.prepare('SELECT store, name, qty FROM wastage WHERE id = ?').get(id);
+    const auth = requirePerm(req, res, PERMISSIONS.WASTAGE_DELETE, rec ? rec.store : null);
+    if (!auth) return;
     if (rec) {
       const invItem = db.prepare('SELECT id, stock FROM inventory WHERE store = ? AND label = ?').get(rec.store, rec.name);
       if (invItem) {
@@ -1752,18 +1923,21 @@ app.delete('/api/wastage/:id', authenticateToken, (req, res) => {
     res.json({ success: true });
   } catch (err) {
     console.error('Error deleting wastage:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to delete wastage entry.' });
   }
 });
 
 // API: Product Sales
 app.post('/api/product-sales', authenticateToken, (req, res) => {
   try {
-    const { id, store, date, recipeId, itemName, category, qty, revenue, image } = req.body;
-    
+    const { id, store, date, recipeId, itemName, category, qty, revenue, image } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.ORDER_FINALIZE, store || null);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
+
     // Check if there is an existing record for the same store, date, and recipeId
-    const existing = db.prepare('SELECT id, qty, revenue FROM product_sales WHERE store = ? AND date = ? AND recipeId = ?').get(store, date, recipeId);
-    
+    const existing = db.prepare('SELECT id, qty, revenue FROM product_sales WHERE store = ? AND date = ? AND recipeId = ?').get(targetStore, date, recipeId);
+
     if (existing) {
       const newQty = existing.qty + qty;
       const newRevenue = existing.revenue + revenue;
@@ -1772,11 +1946,11 @@ app.post('/api/product-sales', authenticateToken, (req, res) => {
       db.prepare(`
         INSERT INTO product_sales (id, store, date, recipeId, itemName, category, qty, revenue, image)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, store, date, recipeId, itemName, category, qty, revenue, image);
+      `).run(id, targetStore, date, recipeId, itemName, category, qty, revenue, image);
     }
 
     // Deduct ingredients from inventory based on recipe requirements
-    const storeInventory = db.prepare('SELECT id, label, stock FROM inventory WHERE store = ?').all(store);
+    const storeInventory = db.prepare('SELECT id, label, stock FROM inventory WHERE store = ?').all(targetStore);
     const recipe = db.prepare('SELECT * FROM recipes WHERE id = ?').get(recipeId);
     if (recipe) {
       const ingredients = recipe.ingredients ? JSON.parse(recipe.ingredients) : [];
@@ -1789,11 +1963,11 @@ app.post('/api/product-sales', authenticateToken, (req, res) => {
         }
       });
     }
-    
+
     res.json({ success: true });
   } catch (err) {
     console.error('Error recording product sales:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to record product sales.' });
   }
 });
 
@@ -1803,6 +1977,12 @@ app.post('/api/product-sales/bulk', authenticateToken, (req, res) => {
     if (!Array.isArray(records)) {
       return res.status(400).json({ error: 'Payload must be an array of records.' });
     }
+    for (const rec of records) {
+      const chk = requirePerm(req, res, PERMISSIONS.ORDER_FINALIZE, rec && rec.store ? rec.store : null);
+      if (!chk) return;
+    }
+    const baseAuth = requirePerm(req, res, PERMISSIONS.ORDER_FINALIZE);
+    if (!baseAuth) return;
 
     const insertStmt = db.prepare(`
       INSERT INTO product_sales (id, store, date, recipeId, itemName, category, qty, revenue, image)
@@ -1823,7 +2003,8 @@ app.post('/api/product-sales/bulk', authenticateToken, (req, res) => {
     db.exec('BEGIN TRANSACTION');
     try {
       for (const rec of records) {
-        const { id, store, date, recipeId, itemName, category, qty, revenue, image } = rec;
+        const { id, store: rawStore, date, recipeId, itemName, category, qty, revenue, image } = rec;
+        const store = baseAuth.store === 'All' ? (rawStore || 'ADIT CAMPUS') : baseAuth.store;
 
         // Check if there is an existing record for the same store, date, and recipeId
         const existing = selectExistingStmt.get(store, date, recipeId);
@@ -1867,30 +2048,36 @@ app.post('/api/product-sales/bulk', authenticateToken, (req, res) => {
 // API: Checklists
 app.post('/api/checklists', authenticateToken, (req, res) => {
   try {
-    const { id, type, store, date, progress, completed, items, photo } = req.body;
+    const { id, type, store, date, progress, completed, items, photo } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.CHECKLIST_WRITE, store || null);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
     db.prepare(`
       INSERT OR REPLACE INTO checklists (id, type, store, date, progress, completed, items, photo)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, type, store, date, progress, completed, JSON.stringify(items), photo || null);
+    `).run(id, type, targetStore, date, progress, completed, JSON.stringify(items || []), photo || null);
     res.json({ success: true });
   } catch (err) {
     console.error('Error saving checklist:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to save checklist.' });
   }
 });
 
 // API: EOD Reports
 app.post('/api/eod-reports', authenticateToken, (req, res) => {
   try {
-    const { id, store, date, sales, expenses, cash, upi, card, orders, submittedBy, submittedAt } = req.body;
+    const { id, store, date, sales, expenses, cash, upi, card, orders, submittedBy, submittedAt } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.EOD_WRITE, store || null);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
     db.prepare(`
       INSERT OR REPLACE INTO eod_reports (id, store, date, sales, expenses, cash, upi, card, orders, submittedBy, submittedAt)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, store, date, sales, expenses, cash, upi, card, orders, submittedBy, submittedAt);
+    `).run(id, targetStore, date, sales, expenses, cash, upi, card, orders, req.user.name || submittedBy, submittedAt);
     res.json({ success: true });
   } catch (err) {
     console.error('Error saving EOD Report:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to save EOD report.' });
   }
 });
 
@@ -1941,55 +2128,50 @@ function syncInventoryCostsFromRecipes() {
 // API: Recipes
 app.post('/api/recipes', authenticateToken, (req, res) => {
   try {
-    const role = req.user.role;
-    if (role !== 'owner') {
-      return res.status(403).json({ error: 'Permission denied. Only Franchise Owner can perform this action.' });
-    }
-    const { id, name, portion, status, ingredients, rawCost, retailPrice } = req.body;
+    const auth = requirePerm(req, res, PERMISSIONS.RECIPE_WRITE);
+    if (!auth) return;
+    const { id, name, portion, status, ingredients, rawCost, retailPrice } = req.body || {};
     db.prepare(`
       INSERT OR REPLACE INTO recipes (id, name, portion, status, ingredients, rawCost, retailPrice)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, name, portion, status, JSON.stringify(ingredients), rawCost, retailPrice);
-    
+    `).run(id, name, portion, status, JSON.stringify(ingredients || []), rawCost, retailPrice);
+
     syncInventoryCostsFromRecipes();
-    
+
     res.json({ success: true });
   } catch (err) {
     console.error('Error creating recipe:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to save recipe.' });
   }
 });
 
 app.delete('/api/recipes/:id', authenticateToken, (req, res) => {
   try {
-    const role = req.user.role;
-    if (role !== 'owner') {
-      return res.status(403).json({ error: 'Permission denied. Only Franchise Owner can perform this action.' });
-    }
+    const auth = requirePerm(req, res, PERMISSIONS.RECIPE_WRITE);
+    if (!auth) return;
     const { id } = req.params;
     db.prepare('DELETE FROM recipes WHERE id = ?').run(id);
-    
+
     syncInventoryCostsFromRecipes();
-    
+
     res.json({ success: true });
   } catch (err) {
     console.error('Error deleting recipe:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to delete recipe.' });
   }
 });
 
-app.post('/api/recipes/clear-all', authenticateToken, (req, res) => {
+app.post('/api/recipes/clear-all', authenticateToken, async (req, res) => {
   try {
-    const role = req.user.role;
-    if (role !== 'owner') {
-      return res.status(403).json({ error: 'Permission denied. Only Franchise Owner can perform this action.' });
-    }
+    const auth = requirePerm(req, res, PERMISSIONS.RECIPE_CLEAR);
+    if (!auth) return;
     db.prepare('DELETE FROM recipes').run();
     db.prepare('UPDATE pos_products SET recipeId = NULL').run();
+    await appendSecurityAudit({ dbAdapter: sqliteDbAdapter, action: 'RECIPES_CLEARED', user: req.user, resourceType: 'recipes', result: 'SUCCESS', ip: resolveClientIp(req) });
     res.json({ success: true, message: 'All recipes removed successfully.' });
   } catch (err) {
     console.error('Error clearing recipes:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to clear recipes.' });
   }
 });
 
@@ -2012,51 +2194,52 @@ function createExternalOnlineOrder(platform, orderData, store) {
   const nextTokenNum = (countRow ? countRow.count : 0) + 1;
   const dToken = `D-${String(nextTokenNum).padStart(3, '0')}`;
 
-  const id = `DEL-${platform.toUpperCase()}-${Date.now()}`;
+  const id = `DEL-${platform.toUpperCase()}-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
   db.prepare(`
     INSERT INTO pos_orders (
       id, date, time, customerId, customerName, orderType, tableName, address, 
       subtotal, tax, discount, serviceCharge, grandTotal, paymentMethod, status, store,
       source, dToken, deliveryStatus, externalOrderId, estimatedPickupTime
-    ) VALUES (?, ?, ?, ?, ?, 'Delivery', NULL, ?, ?, ?, ?, 0.0, ?, 'Online', 'Pending', ?, ?, ?, 'New Order', ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, 'Delivery', NULL, ?, ?, ?, ?, 0.0, ?, ?, 'Pending', ?, ?, ?, 'New Order', ?, ?)
   `).run(
     id,
     dateStr,
     timeStr,
     orderData.customerId || 'cust-delivery',
-    orderData.customerName,
-    orderData.address,
-    orderData.subtotal,
-    orderData.tax,
-    orderData.discount,
-    orderData.grandTotal,
-    orderData.paymentMethod || 'UPI',
+    orderData.customerName || 'Online Guest',
+    orderData.address || '',
+    Number(orderData.subtotal ?? orderData.grandTotal ?? 0) || 0,
+    Number(orderData.tax ?? 0) || 0,
+    Number(orderData.discount ?? 0) || 0,
+    Number(orderData.grandTotal ?? orderData.subtotal ?? 0) || 0,
+    orderData.paymentMethod || 'Online',
     store,
     platform,
     dToken,
-    orderData.id,
+    orderData.id || id,
     orderData.estimatedPickupTime || '+25 mins'
   );
 
-  // Insert P&L transaction
+  // Insert or update P&L transaction with delivery partner category
   db.prepare(`
-    INSERT INTO transactions (id, branch_id, type, category, amount, date)
+    INSERT OR REPLACE INTO transactions (id, branch_id, type, category, amount, date)
     VALUES (?, ?, 'income', ?, ?, ?)
-  `).run(`order-${id}`, store, platform === 'swiggy' ? 'Swiggy' : (platform === 'zomato' ? 'Zomato' : 'Online Orders'), orderData.grandTotal, dateStr);
+  `).run(`order-${id}`, store, platform === 'swiggy' ? 'Swiggy' : (platform === 'zomato' ? 'Zomato' : 'Online Orders'), Number(orderData.grandTotal ?? orderData.subtotal ?? 0) || 0, dateStr);
 
   const insertItem = db.prepare(`
     INSERT INTO pos_order_items (id, orderId, productId, productName, quantity, price, modifiers, instructions)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  orderData.items.forEach((item, idx) => {
+  const itemsList = Array.isArray(orderData.items) ? orderData.items : [];
+  itemsList.forEach((item, idx) => {
     insertItem.run(
       `${id}-item-${idx}`,
       id,
-      item.productId,
-      item.productName,
-      item.quantity,
-      item.price,
+      item.productId || `ext-${idx}`,
+      item.productName || item.name || 'Item',
+      parseInt(item.quantity, 10) || 1,
+      Number(item.price) || 0,
       JSON.stringify(item.modifiers || []),
       item.instructions || ''
     );
@@ -2073,10 +2256,10 @@ function createExternalOnlineOrder(platform, orderData, store) {
     kotNumber,
     'Pending',
     store,
-    JSON.stringify(orderData.items.map(item => ({
-      productId: item.productId,
-      productName: item.productName,
-      quantity: item.quantity,
+    JSON.stringify(itemsList.map(item => ({
+      productId: item.productId || 'ext',
+      productName: item.productName || item.name || 'Item',
+      quantity: parseInt(item.quantity, 10) || 1,
       modifiers: item.modifiers || [],
       instructions: item.instructions || ''
     })))
@@ -2091,15 +2274,24 @@ function createExternalOnlineOrder(platform, orderData, store) {
     'ONLINE_ORDER_RECEIVED',
     'system',
     `${platform.toUpperCase()} Webhook`,
-    `Received online order ${orderData.id} from ${platform.toUpperCase()}. Assigned Token: ${dToken}`,
+    `Received online order ${orderData.id || id} from ${platform.toUpperCase()}. Assigned Token: ${dToken}`,
     store
   );
 
   return { id, dToken };
 }
 
-app.post('/api/webhooks/swiggy/order', (req, res) => {
+app.post('/api/webhooks/swiggy/order', async (req, res) => {
   try {
+    const verification = await verifyAggregatorWebhookRequest({
+      headers: req.headers,
+      rawBody: req.rawBody || JSON.stringify(req.body || {}),
+      secret: process.env.SWIGGY_WEBHOOK_SECRET
+    });
+    if (!verification.ok) {
+      await appendSecurityAudit({ dbAdapter: sqliteDbAdapter, action: 'WEBHOOK_REJECTED', resourceType: 'swiggy_webhook', result: 'DENY', details: { reason: verification.error }, ip: resolveClientIp(req) });
+      return res.status(verification.status).json({ error: verification.error });
+    }
     const payload = req.body;
     const restaurantId = payload.restaurantId || payload.restaurant_id || payload.resId;
     if (restaurantId && String(restaurantId) !== '1115124') {
@@ -2119,12 +2311,22 @@ app.post('/api/webhooks/swiggy/order', (req, res) => {
 
     res.json({ success: true, message: 'Swiggy order successfully received', ...result });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Swiggy webhook error:', err);
+    res.status(500).json({ error: 'Failed to process Swiggy webhook.' });
   }
 });
 
-app.post('/api/webhooks/zomato/order', (req, res) => {
+app.post('/api/webhooks/zomato/order', async (req, res) => {
   try {
+    const verification = await verifyAggregatorWebhookRequest({
+      headers: req.headers,
+      rawBody: req.rawBody || JSON.stringify(req.body || {}),
+      secret: process.env.ZOMATO_WEBHOOK_SECRET
+    });
+    if (!verification.ok) {
+      await appendSecurityAudit({ dbAdapter: sqliteDbAdapter, action: 'WEBHOOK_REJECTED', resourceType: 'zomato_webhook', result: 'DENY', details: { reason: verification.error }, ip: resolveClientIp(req) });
+      return res.status(verification.status).json({ error: verification.error });
+    }
     const payload = req.body;
     const restaurantId = payload.restaurantId || payload.restaurant_id || payload.resId;
     if (restaurantId && String(restaurantId) !== '21659869') {
@@ -2144,18 +2346,21 @@ app.post('/api/webhooks/zomato/order', (req, res) => {
 
     res.json({ success: true, message: 'Zomato order successfully received', ...result });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Zomato webhook error:', err);
+    res.status(500).json({ error: 'Failed to process Zomato webhook.' });
   }
 });
 
 app.put('/api/pos/orders/:id/delivery-status', authenticateToken, (req, res) => {
   const { id } = req.params;
-  const { status, notes } = req.body;
-  const store = req.headers['x-store-name'] || req.user.store || 'ADIT CAMPUS';
+  const { status, notes } = req.body || {};
 
   try {
     const order = db.prepare('SELECT * FROM pos_orders WHERE id = ?').get(id);
+    const auth = requirePerm(req, res, PERMISSIONS.DELIVERY_UPDATE, (order && order.store) || req.headers['x-store-name'] || null);
+    if (!auth) return;
     if (!order) return res.status(404).json({ error: 'Order not found' });
+    const store = order.store || (auth.store === 'All' ? 'ADIT CAMPUS' : auth.store);
 
     const prevStatus = order.deliveryStatus;
     db.prepare('UPDATE pos_orders SET deliveryStatus = ? WHERE id = ?').run(status, id);
@@ -2245,8 +2450,10 @@ app.put('/api/pos/orders/:id/delivery-status', authenticateToken, (req, res) => 
 });
 
 app.post('/api/pos/delivery/simulate', authenticateToken, (req, res) => {
-  const { platform, store } = req.body;
-  const targetStore = store || 'ADIT CAMPUS';
+  const { platform, store } = req.body || {};
+  const auth = requirePerm(req, res, PERMISSIONS.DELIVERY_SIMULATE, store || null);
+  if (!auth) return;
+  const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
   if (targetStore !== 'ADIT CAMPUS' && targetStore !== 'All') {
     return res.status(400).json({ error: "Zomato & Swiggy integrations are not active for this branch. Please switch to the ADIT CAMPUS branch." });
   }
@@ -2321,7 +2528,9 @@ app.post('/api/pos/delivery/simulate', authenticateToken, (req, res) => {
 // === POS Stock Requisition & PO APIs ===
 app.get('/api/pos/requisitions', authenticateToken, (req, res) => {
   try {
-    const orders = db.prepare('SELECT * FROM purchase_orders ORDER BY date DESC').all();
+    const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_READ);
+    if (!auth) return;
+    const orders = filterRowsByUserBranch(db.prepare('SELECT * FROM purchase_orders ORDER BY date DESC').all(), req.user, 'branchName');
     const result = orders.map(order => {
       const items = db.prepare('SELECT * FROM purchase_order_items WHERE orderId = ?').all(order.id);
       const tracking = db.prepare('SELECT * FROM order_tracking WHERE orderId = ? ORDER BY timestamp ASC').all(order.id);
@@ -2329,12 +2538,14 @@ app.get('/api/pos/requisitions', authenticateToken, (req, res) => {
     });
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to load requisitions.' });
   }
 });
 
 app.post('/api/pos/requisitions/send-confirmation-sms', authenticateToken, async (req, res) => {
-  const { poId, amount, branchName, items } = req.body;
+  const { poId, amount, branchName, items } = req.body || {};
+  const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_CREATE, branchName || null);
+  if (!auth) return;
   const targetPhone = "9978673137";
   
   // Fast2SMS Fallback
@@ -2395,7 +2606,10 @@ app.post('/api/pos/requisitions/send-confirmation-sms', authenticateToken, async
 });
 
 app.post('/api/pos/requisitions', authenticateToken, (req, res) => {
-  const { id, branchName, managerName, subtotal, gst, grandTotal, paymentMethod, expectedDeliveryDate, notes, items, supplierId, internalRemarks } = req.body;
+  const { id, branchName, managerName, subtotal, gst, grandTotal, paymentMethod, expectedDeliveryDate, notes, items, supplierId, internalRemarks } = req.body || {};
+  const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_CREATE, branchName || null);
+  if (!auth) return;
+  const targetBranch = auth.store === 'All' ? (branchName || 'ADIT CAMPUS') : auth.store;
   try {
     const finalId = id || `PO-${new Date().toISOString().slice(0,10).replace(/-/g,'')}-${Math.floor(1000 + Math.random() * 9000)}`;
     
@@ -2405,8 +2619,8 @@ app.post('/api/pos/requisitions', authenticateToken, (req, res) => {
     `).run(
       finalId,
       new Date().toISOString().split('T')[0],
-      branchName,
-      managerName,
+      targetBranch,
+      req.user.name || managerName,
       subtotal,
       gst,
       grandTotal,
@@ -2471,9 +2685,11 @@ app.post('/api/pos/requisitions', authenticateToken, (req, res) => {
 
 app.post('/api/pos/requisitions/:id/pay', authenticateToken, async (req, res) => {
   const { id } = req.params;
-  const { transactionId } = req.body;
+  const { transactionId } = req.body || {};
   try {
     const order = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(id);
+    const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_APPROVE_PAY, order ? order.branchName : null);
+    if (!auth) return;
     if (!order) return res.status(404).json({ error: 'Purchase Order not found' });
 
     const items = db.prepare('SELECT * FROM purchase_order_items WHERE orderId = ?').all(id);
@@ -2496,72 +2712,75 @@ app.post('/api/pos/requisitions/:id/pay', authenticateToken, async (req, res) =>
       `Payment submitted (${transactionId || 'Online'}). Awaiting Telegram Owner Approval.`
     );
 
-    // 2. Dispatch interactive Telegram message with Inline Approval Buttons
-    const telegramToken = process.env.TELEGRAM_BOT_TOKEN || '7912100960:AAGQXpd1mTWfOt3bAyuVvio0QBcnzNEUKK4';
-    const telegramChatId = String(process.env.TELEGRAM_CHAT_ID || '-5352187849');
-
-    let itemDetails = '';
-    if (items && items.length > 0) {
-      itemDetails = '\n\n*📋 Items Ordered:*\n' + items.map(i => `• ${i.productName || i.name} - ${i.quantity || i.qty} units (₹${parseFloat(i.total || i.amount || 0).toFixed(2)})`).join('\n');
-    }
-
-    const messageText = `🛍️ *SMART PROCUREMENT ORDER SUBMITTED*\n\n` +
-      `📌 *PO Number:* \`${id}\`\n` +
-      `🏢 *Branch:* ${order.branchName || 'ADIT CAMPUS Outlet'}\n` +
-      `👤 *Manager:* ${order.managerName || 'Store Manager'}\n` +
-      `💰 *Amount Paid:* ₹${parseFloat(order.grandTotal || 0).toFixed(2)}\n` +
-      `💳 *Txn Ref:* \`${transactionId || 'ONLINE'}\`` +
-      itemDetails +
-      `\n\n⏳ *Status:* _Awaiting Owner Confirmation_`;
-
-    const inlineKeyboard = {
-      inline_keyboard: [
-        [
-          { text: "✅ Approve & Place Order", callback_data: `approve_po_${id}` },
-          { text: "❌ Reject Order", callback_data: `reject_po_${id}` }
-        ]
-      ]
-    };
+    // 2. Dispatch interactive Telegram message ONLY when explicitly configured via env secrets
+    const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
+    const telegramChatId = String(process.env.TELEGRAM_CHAT_ID || '');
 
     let telegramMsgId = null;
-    try {
-      const tgRes = await fetch(`https://api.telegram.org/bot${telegramToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: telegramChatId,
-          text: messageText,
-          parse_mode: 'Markdown',
-          reply_markup: inlineKeyboard
-        })
-      });
-      const tgData = await tgRes.json();
-      console.log('Telegram pay sendMessage API response:', tgData);
-      if (tgData.ok && tgData.result) {
-        telegramMsgId = tgData.result.message_id;
-        db.prepare('UPDATE purchase_orders SET telegramMessageId = ?, telegramChatId = ? WHERE id = ?').run(telegramMsgId, String(telegramChatId), id);
+    if (telegramToken && telegramChatId) {
+      let itemDetails = '';
+      if (items && items.length > 0) {
+        itemDetails = '\n\n*📋 Items Ordered:*\n' + items.map(i => `• ${i.productName || i.name} - ${i.quantity || i.qty} units (₹${parseFloat(i.total || i.amount || 0).toFixed(2)})`).join('\n');
       }
-    } catch (tgErr) {
-      console.error('Error sending Telegram inline button message:', tgErr.message);
+
+      const messageText = `🛍️ *SMART PROCUREMENT ORDER SUBMITTED*\n\n` +
+        `📌 *PO Number:* \`${id}\`\n` +
+        `🏢 *Branch:* ${order.branchName || 'ADIT CAMPUS Outlet'}\n` +
+        `👤 *Manager:* ${order.managerName || 'Store Manager'}\n` +
+        `💰 *Amount Paid:* ₹${parseFloat(order.grandTotal || 0).toFixed(2)}\n` +
+        `💳 *Txn Ref:* \`${transactionId || 'ONLINE'}\`` +
+        itemDetails +
+        `\n\n⏳ *Status:* _Awaiting Owner Confirmation_`;
+
+      const inlineKeyboard = {
+        inline_keyboard: [
+          [
+            { text: "✅ Approve & Place Order", callback_data: `approve_po_${id}` },
+            { text: "❌ Reject Order", callback_data: `reject_po_${id}` }
+          ]
+        ]
+      };
+
+      try {
+        const tgRes = await fetch(`https://api.telegram.org/bot${telegramToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: telegramChatId,
+            text: messageText,
+            parse_mode: 'Markdown',
+            reply_markup: inlineKeyboard
+          })
+        });
+        const tgData = await tgRes.json();
+        if (tgData.ok && tgData.result) {
+          telegramMsgId = tgData.result.message_id;
+          db.prepare('UPDATE purchase_orders SET telegramMessageId = ?, telegramChatId = ? WHERE id = ?').run(telegramMsgId, String(telegramChatId), id);
+        }
+      } catch (tgErr) {
+        console.error('Error sending Telegram inline button message:', tgErr.message);
+      }
     }
 
     const io = req.app.get('io');
     if (io) io.emit('requisition_update');
 
-    res.json({ success: true, telegramSent: !!telegramMsgId, message: 'Payment recorded. Sent for Telegram approval.' });
+    res.json({ success: true, telegramSent: !!telegramMsgId, message: 'Payment recorded successfully.' });
   } catch (err) {
     console.error('Requisition pay error:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to process requisition payment.' });
   }
 });
 
-// === Telegram Webhook Endpoint for Interactive Button Callbacks ===
+// === Telegram Webhook Endpoint (Fail-Closed: requires X-Telegram-Bot-Api-Secret-Token) ===
 app.post('/api/telegram/webhook', async (req, res) => {
   try {
+    const tgAuth = await verifyTelegramWebhookRequest(req.headers, process.env.TELEGRAM_WEBHOOK_SECRET);
+    if (!tgAuth.ok) {
+      await appendSecurityAudit({ dbAdapter: sqliteDbAdapter, action: 'WEBHOOK_REJECTED', resourceType: 'telegram_webhook', result: 'DENY', details: { reason: tgAuth.error }, ip: resolveClientIp(req) });
+      return res.status(tgAuth.status).json({ error: tgAuth.error });
+    }
     const body = req.body;
-    console.log('Incoming Telegram Webhook Payload:', JSON.stringify(body));
-    
-    // Respond to Telegram immediately with 200 OK so Telegram doesn't timeout
     res.status(200).json({ ok: true });
 
     // Handle Telegram Inline Button Callback Queries
@@ -2570,11 +2789,16 @@ app.post('/api/telegram/webhook', async (req, res) => {
       const callbackId = callbackQuery.id;
       const callbackData = callbackQuery.data || '';
       const fromUser = callbackQuery.from ? `@${callbackQuery.from.username || callbackQuery.from.first_name || 'Owner'}` : '@Owner';
-      const telegramToken = process.env.TELEGRAM_BOT_TOKEN || '7912100960:AAGQXpd1mTWfOt3bAyuVvio0QBcnzNEUKK4';
-      const telegramChatId = callbackQuery.message?.chat?.id || process.env.TELEGRAM_CHAT_ID || '-5352187849';
+      const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
+      const allowedChatId = String(process.env.TELEGRAM_CHAT_ID || '');
+      const incomingChatId = String((callbackQuery.message && callbackQuery.message.chat && callbackQuery.message.chat.id) || '');
+      if (allowedChatId && incomingChatId && allowedChatId !== incomingChatId) {
+        return;
+      }
+      const telegramChatId = incomingChatId || allowedChatId;
       const messageId = callbackQuery.message?.message_id;
 
-      if (callbackData.startsWith('approve_po_') || callbackData.startsWith('reject_po_')) {
+      if (telegramToken && (callbackData.startsWith('approve_po_') || callbackData.startsWith('reject_po_'))) {
         const isApprove = callbackData.startsWith('approve_po_');
         const poId = callbackData.replace('approve_po_', '').replace('reject_po_', '');
 
@@ -2707,30 +2931,16 @@ app.post('/api/telegram/webhook', async (req, res) => {
   }
 });
 
-// Auto-register Telegram Webhook URL on startup (only when running standalone server)
-if (require.main === module) {
-  (async () => {
-    try {
-      const token = process.env.TELEGRAM_BOT_TOKEN || '7912100960:AAGQXpd1mTWfOt3bAyuVvio0QBcnzNEUKK4';
-      const webhookUrl = 'https://ops.badikatori.in/api/telegram/webhook';
-      const res = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: webhookUrl, allowed_updates: ['callback_query', 'message'] })
-      });
-      const data = await res.json();
-      console.log('Auto-registered Telegram Webhook:', data);
-    } catch (err) {
-      console.warn('Failed to auto-register Telegram Webhook:', err.message);
-    }
-  })();
-}
+// Disabled automatic Telegram setWebhook startup call (foreign webhook auto-registration removed per Phase 3 security containment).
 
 app.post('/api/pos/requisitions/:id/status', authenticateToken, async (req, res) => {
   const { id } = req.params;
-  const { status, notes } = req.body;
+  const { status, notes } = req.body || {};
   try {
     const order = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(id);
+    const reqPerm = ['Approved', 'Order Placed', 'Rejected'].includes(status) ? PERMISSIONS.PROCUREMENT_APPROVE_PAY : PERMISSIONS.PROCUREMENT_RECEIVE;
+    const auth = requirePerm(req, res, reqPerm, order ? order.branchName : null);
+    if (!auth) return;
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
     db.prepare('UPDATE purchase_orders SET orderStatus = ? WHERE id = ?').run(status, id);
@@ -2822,54 +3032,56 @@ app.post('/api/pos/requisitions/:id/status', authenticateToken, async (req, res)
       console.warn('Failed to send placeholder WhatsApp notification:', wsErr);
     }
 
-    // Dispatch/Update Telegram Notification for Status Changes (e.g. Approved / Order Placed / Dispatched / Completed / Rejected)
+    // Dispatch/Update Telegram Notification ONLY when TELEGRAM_BOT_TOKEN is configured via secrets
     try {
-      const telegramToken = process.env.TELEGRAM_BOT_TOKEN || '7912100960:AAGQXpd1mTWfOt3bAyuVvio0QBcnzNEUKK4';
-      const telegramChatId = String(order.telegramChatId || process.env.TELEGRAM_CHAT_ID || '-5352187849');
+      const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
+      const telegramChatId = String(order.telegramChatId || process.env.TELEGRAM_CHAT_ID || '');
       const messageId = order.telegramMessageId;
 
-      const items = db.prepare('SELECT * FROM purchase_order_items WHERE orderId = ?').all(id);
-      let itemDetails = '';
-      if (items && items.length > 0) {
-        itemDetails = '\n\n*📋 Items Ordered:*\n' + items.map(i => `• ${i.productName || i.name} - ${i.quantity || i.qty} units`).join('\n');
-      }
+      if (telegramToken && telegramChatId) {
+        const items = db.prepare('SELECT * FROM purchase_order_items WHERE orderId = ?').all(id);
+        let itemDetails = '';
+        if (items && items.length > 0) {
+          itemDetails = '\n\n*📋 Items Ordered:*\n' + items.map(i => `• ${i.productName || i.name} - ${i.quantity || i.qty} units`).join('\n');
+        }
 
-      const nowFormatted = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-      const statusEmoji = (status === 'Approved' || status === 'Order Placed') ? '✅' : (status === 'Rejected' ? '❌' : '📦');
+        const nowFormatted = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+        const statusEmoji = (status === 'Approved' || status === 'Order Placed') ? '✅' : (status === 'Rejected' ? '❌' : '📦');
 
-      const messageText = `${statusEmoji} *SMART PROCUREMENT ORDER ${status.toUpperCase()}*\n\n` +
-        `📌 *PO Number:* \`${id}\`\n` +
-        `🏢 *Branch:* ${order.branchName || 'ADIT CAMPUS Outlet'}\n` +
-        `💰 *Amount:* ₹${parseFloat(order.grandTotal || 0).toFixed(2)}\n` +
-        `👤 *Manager:* ${order.managerName || 'Store Manager'}\n` +
-        `⚡ *Current Status:* ${status}\n` +
-        `⏰ *Confirmed At:* ${nowFormatted}` +
-        itemDetails;
+        const messageText = `${statusEmoji} *SMART PROCUREMENT ORDER ${status.toUpperCase()}*\n\n` +
+          `📌 *PO Number:* \`${id}\`\n` +
+          `🏢 *Branch:* ${order.branchName || 'ADIT CAMPUS Outlet'}\n` +
+          `💰 *Amount:* ₹${parseFloat(order.grandTotal || 0).toFixed(2)}\n` +
+          `👤 *Manager:* ${order.managerName || 'Store Manager'}\n` +
+          `⚡ *Current Status:* ${status}\n` +
+          `⏰ *Confirmed At:* ${nowFormatted}` +
+          itemDetails;
 
-      if (messageId) {
-        await fetch(`https://api.telegram.org/bot${telegramToken}/editMessageText`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: telegramChatId,
-            message_id: messageId,
-            text: messageText,
-            parse_mode: 'Markdown'
-          })
-        });
-      } else {
-        const tgRes = await fetch(`https://api.telegram.org/bot${telegramToken}/sendMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: telegramChatId,
-            text: messageText,
-            parse_mode: 'Markdown'
-          })
-        });
-        const tgData = await tgRes.json();
-        if (tgData.ok && tgData.result) {
-          db.prepare('UPDATE purchase_orders SET telegramMessageId = ? WHERE id = ?').run(tgData.result.message_id, id);
+        if (messageId) {
+          await fetch(`https://api.telegram.org/bot${telegramToken}/editMessageText`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: telegramChatId,
+              message_id: messageId,
+              text: messageText,
+              parse_mode: 'Markdown'
+            })
+          });
+        } else {
+          const tgRes = await fetch(`https://api.telegram.org/bot${telegramToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: telegramChatId,
+              text: messageText,
+              parse_mode: 'Markdown'
+            })
+          });
+          const tgData = await tgRes.json();
+          if (tgData.ok && tgData.result) {
+            db.prepare('UPDATE purchase_orders SET telegramMessageId = ? WHERE id = ?').run(tgData.result.message_id, id);
+          }
         }
       }
     } catch (tgErr) {
@@ -2903,21 +3115,33 @@ app.post('/api/pos/requisitions/:id/status', authenticateToken, async (req, res)
 // 1. Get WhatsApp Logs
 app.get('/api/whatsapp/logs', authenticateToken, (req, res) => {
   try {
-    const logs = db.prepare('SELECT * FROM whatsapp_messages ORDER BY timestamp DESC').all();
+    const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
+    const logs = auth.store === 'All'
+      ? db.prepare('SELECT * FROM whatsapp_messages ORDER BY timestamp DESC LIMIT 200').all()
+      : db.prepare(`
+          SELECT wm.* FROM whatsapp_messages wm
+          JOIN purchase_orders po ON wm.poId = po.id
+          WHERE po.branchName = ?
+          ORDER BY wm.timestamp DESC LIMIT 200
+        `).all(auth.store);
     res.json(logs);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error fetching WhatsApp logs:', err);
+    res.status(500).json({ error: 'Failed to load WhatsApp logs.' });
   }
 });
 
-// 2. Trigger Manual WhatsApp Simulation (for demo/testing)
+// 2. Trigger Manual WhatsApp Simulation
 app.post('/api/pos/requisitions/:id/whatsapp-trigger', authenticateToken, async (req, res) => {
   const { id } = req.params;
-  const { type } = req.body; // 'purchase_order', 'reminder', 'delivery_reminder', 'payment_reminder'
+  const { type } = req.body || {};
   try {
     const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(id);
     if (!po) return res.status(404).json({ error: 'Purchase order not found' });
-    
+    const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_CREATE, po.branchName);
+    if (!auth) return;
+
     let supplier = null;
     if (po.supplierId) {
       supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(po.supplierId);
@@ -2945,13 +3169,16 @@ app.post('/api/pos/requisitions/:id/whatsapp-trigger', authenticateToken, async 
 
     res.json({ success: true, result });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error triggering WhatsApp notification:', err);
+    res.status(500).json({ error: 'Failed to trigger WhatsApp notification.' });
   }
 });
 
 // 3. Suppliers list
 app.get('/api/suppliers', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_READ);
+    if (!auth) return;
     const suppliers = db.prepare('SELECT * FROM suppliers').all();
     
     // Calculate performance metrics for each supplier dynamically
@@ -3015,7 +3242,9 @@ app.get('/api/suppliers', authenticateToken, (req, res) => {
 
 // 4. Create Supplier
 app.post('/api/suppliers', authenticateToken, (req, res) => {
-  const { name, contactPerson, mobileNumber, whatsappNumber, email, gstNumber, address, paymentTerms, deliveryDays, notes, status, isPreferred } = req.body;
+  const auth = requirePerm(req, res, PERMISSIONS.SUPPLIER_WRITE);
+  if (!auth) return;
+  const { name, contactPerson, mobileNumber, whatsappNumber, email, gstNumber, address, paymentTerms, deliveryDays, notes, status, isPreferred } = req.body || {};
   try {
     const id = `SUP-${Math.floor(100 + Math.random() * 900)}`;
     db.prepare(`
@@ -3038,14 +3267,17 @@ app.post('/api/suppliers', authenticateToken, (req, res) => {
     );
     res.json({ success: true, supplierId: id });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error creating supplier:', err);
+    res.status(500).json({ error: 'Failed to create supplier.' });
   }
 });
 
 // 5. Update Supplier
 app.put('/api/suppliers/:id', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.SUPPLIER_WRITE);
+  if (!auth) return;
   const { id } = req.params;
-  const { name, contactPerson, mobileNumber, whatsappNumber, email, gstNumber, address, paymentTerms, deliveryDays, notes, status, isPreferred } = req.body;
+  const { name, contactPerson, mobileNumber, whatsappNumber, email, gstNumber, address, paymentTerms, deliveryDays, notes, status, isPreferred } = req.body || {};
   try {
     db.prepare(`
       UPDATE suppliers
@@ -3068,26 +3300,32 @@ app.put('/api/suppliers/:id', authenticateToken, (req, res) => {
     );
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error updating supplier:', err);
+    res.status(500).json({ error: 'Failed to update supplier.' });
   }
 });
 
 // 6. Delete Supplier
 app.delete('/api/suppliers/:id', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.SUPPLIER_WRITE);
+  if (!auth) return;
   const { id } = req.params;
   try {
     db.prepare('DELETE FROM suppliers WHERE id = ?').run(id);
     db.prepare('DELETE FROM inventory_item_suppliers WHERE supplierId = ?').run(id);
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error deleting supplier:', err);
+    res.status(500).json({ error: 'Failed to delete supplier.' });
   }
 });
 
 // 7. Get inventory items with mapped suppliers
 app.get('/api/inventory/items', authenticateToken, (req, res) => {
   try {
-    const store = req.query.store || 'ADIT CAMPUS';
+    const auth = requirePerm(req, res, PERMISSIONS.INVENTORY_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
+    const store = auth.store === 'All' ? 'ADIT CAMPUS' : auth.store;
     const items = db.prepare('SELECT id, label, unit, unitCost, reorder, stock, store FROM inventory WHERE store = ?').all(store);
     
     const result = items.map(item => {
@@ -3102,14 +3340,21 @@ app.get('/api/inventory/items', authenticateToken, (req, res) => {
     
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error fetching inventory items:', err);
+    res.status(500).json({ error: 'Failed to load inventory items.' });
   }
 });
 
 // 8. Map suppliers to inventory item
 app.post('/api/inventory/items/suppliers', authenticateToken, (req, res) => {
-  const { itemId, suppliers } = req.body;
+  const auth = requirePerm(req, res, PERMISSIONS.SUPPLIER_WRITE);
+  if (!auth) return;
+  const { itemId, suppliers } = req.body || {};
   try {
+    const invRow = db.prepare('SELECT id, store FROM inventory WHERE id = ?').get(itemId);
+    if (!invRow) return res.status(404).json({ error: 'Inventory item not found.' });
+    const branchAuth = requirePerm(req, res, PERMISSIONS.SUPPLIER_WRITE, invRow.store);
+    if (!branchAuth) return;
     db.exec('BEGIN TRANSACTION');
     try {
       db.prepare('DELETE FROM inventory_item_suppliers WHERE itemId = ?').run(itemId);
@@ -3117,7 +3362,7 @@ app.post('/api/inventory/items/suppliers', authenticateToken, (req, res) => {
         INSERT INTO inventory_item_suppliers (itemId, supplierId, isDefault, unitCost)
         VALUES (?, ?, ?, ?)
       `);
-      suppliers.forEach(sup => {
+      (Array.isArray(suppliers) ? suppliers : []).forEach(sup => {
         insert.run(itemId, sup.supplierId, sup.isDefault ? 1 : 0, parseFloat(sup.unitCost));
       });
       db.exec('COMMIT');
@@ -3127,14 +3372,17 @@ app.post('/api/inventory/items/suppliers', authenticateToken, (req, res) => {
     }
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error mapping item suppliers:', err);
+    res.status(500).json({ error: 'Failed to update supplier mappings.' });
   }
 });
 
 // 9. Dashboard statistics
 app.get('/api/procurement/dashboard', authenticateToken, (req, res) => {
   try {
-    const store = req.query.store || 'ADIT CAMPUS';
+    const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
+    const store = auth.store === 'All' ? 'ADIT CAMPUS' : auth.store;
     
     const totalSuppliers = db.prepare('SELECT COUNT(*) as count FROM suppliers').get().count;
     
@@ -3217,7 +3465,9 @@ app.get('/api/procurement/dashboard', authenticateToken, (req, res) => {
 // 10. Procurement reports
 app.get('/api/procurement/reports', authenticateToken, (req, res) => {
   try {
-    const store = req.query.store || 'ADIT CAMPUS';
+    const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
+    const store = auth.store === 'All' ? 'ADIT CAMPUS' : auth.store;
     
     // Monthly purchases (last 6 months)
     const monthlyPurchases = db.prepare(`
@@ -3326,6 +3576,8 @@ app.get('/api/pos/requisitions/:id/pdf', authenticateToken, async (req, res) => 
   try {
     const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(id);
     if (!po) return res.status(404).json({ error: 'Purchase Order not found' });
+    const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_READ, po.branchName);
+    if (!auth) return;
     
     const items = db.prepare('SELECT * FROM purchase_order_items WHERE orderId = ?').all(id);
     
@@ -3338,7 +3590,7 @@ app.get('/api/pos/requisitions/:id/pdf', authenticateToken, async (req, res) => 
         name: 'GM Supplies',
         contactPerson: 'Supplier Rep',
         mobileNumber: '+91 99786 73137',
-        email: 'supplies@badikatori.com',
+        email: 'supplies@chinesewala.com',
         gstNumber: '24AAACB1234F1Z5',
         address: 'Vesu, Surat, Gujarat',
         paymentTerms: 'Net 30'
@@ -3467,58 +3719,73 @@ app.get('/api/pos/requisitions/:id/pdf', authenticateToken, async (req, res) => 
 
 app.get('/api/pos/notifications', authenticateToken, (req, res) => {
   try {
-    const role = req.user.role || 'bm';
-    const store = req.user.store || 'ADIT CAMPUS';
-    const items = db.prepare(`
-      SELECT * FROM notifications
-      WHERE (role = ? AND store = ?) OR role = 'all'
-      ORDER BY timestamp DESC
-      LIMIT 20
-    `).all(role, store);
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
+    const legacyRole = auth.roleKey === 'owner' || auth.roleKey === 'super_admin' ? 'owner' : 'bm';
+    const items = auth.store === 'All'
+      ? db.prepare(`
+          SELECT * FROM notifications
+          ORDER BY timestamp DESC
+          LIMIT 25
+        `).all()
+      : db.prepare(`
+          SELECT * FROM notifications
+          WHERE ((role = ? OR role = ?) AND store = ?) OR role = 'all' OR (role = 'employee' AND (store IS NULL OR store = ?))
+          ORDER BY timestamp DESC
+          LIMIT 25
+        `).all(auth.roleKey, legacyRole, auth.store, auth.store);
     res.json(items);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading notifications:', err);
+    res.status(500).json({ error: 'Failed to load notifications.' });
   }
 });
 
 app.post('/api/pos/notifications/read', authenticateToken, (req, res) => {
   try {
-    const role = req.user.role || 'bm';
-    const store = req.user.store || 'ADIT CAMPUS';
-    db.prepare(`
-      UPDATE notifications
-      SET isRead = 1
-      WHERE (role = ? AND store = ?) OR role = 'all'
-    `).run(role, store);
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_READ);
+    if (!auth) return;
+    const legacyRole = auth.roleKey === 'owner' || auth.roleKey === 'super_admin' ? 'owner' : 'bm';
+    if (auth.store === 'All') {
+      db.prepare(`UPDATE notifications SET isRead = 1`).run();
+    } else {
+      db.prepare(`
+        UPDATE notifications
+        SET isRead = 1
+        WHERE ((role = ? OR role = ?) AND store = ?) OR role = 'all'
+      `).run(auth.roleKey, legacyRole, auth.store);
+    }
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error marking notifications read:', err);
+    res.status(500).json({ error: 'Failed to update notifications.' });
   }
 });
 
 // GET /api/pos/orders/pending-verification
 app.get('/api/pos/orders/pending-verification', authenticateToken, (req, res) => {
   try {
-    const { role, store } = req.user;
-    let orders;
-    if (role === 'owner') {
-      orders = db.prepare("SELECT * FROM pos_orders WHERE paymentStatus = 'Pending Verification'").all();
-    } else {
-      orders = db.prepare("SELECT * FROM pos_orders WHERE paymentStatus = 'Pending Verification' AND store = ?").all(store || 'ADIT CAMPUS');
-    }
+    const auth = requirePerm(req, res, PERMISSIONS.ORDER_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
+    const orders = auth.store === 'All'
+      ? db.prepare("SELECT * FROM pos_orders WHERE paymentStatus = 'Pending Verification'").all()
+      : db.prepare("SELECT * FROM pos_orders WHERE paymentStatus = 'Pending Verification' AND store = ?").all(auth.store);
     res.json({ success: true, orders });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading pending verification orders:', err);
+    res.status(500).json({ error: 'Failed to load pending verifications.' });
   }
 });
 
 // POST /api/pos/orders/:id/verify-payment
 app.post('/api/pos/orders/:id/verify-payment', authenticateToken, (req, res) => {
   const { id } = req.params;
-  const { notes } = req.body;
+  const { notes } = req.body || {};
   try {
     const order = db.prepare("SELECT * FROM pos_orders WHERE id = ?").get(id);
     if (!order) return res.status(404).json({ error: "Order not found" });
+    const auth = requirePerm(req, res, PERMISSIONS.PAYMENT_VERIFY_REJECT, order.store);
+    if (!auth) return;
 
     db.prepare("UPDATE pos_orders SET paymentStatus = 'Verified', status = 'Completed', adminNotes = ? WHERE id = ?").run(notes || null, id);
 
@@ -3547,17 +3814,20 @@ app.post('/api/pos/orders/:id/verify-payment', authenticateToken, (req, res) => 
     sendBackgroundNotification(id);
     res.json({ success: true, message: `Payment verified successfully for order ${id}` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error verifying payment:', err);
+    res.status(500).json({ error: 'Failed to verify payment.' });
   }
 });
 
 // POST /api/pos/orders/:id/reject-payment
 app.post('/api/pos/orders/:id/reject-payment', authenticateToken, (req, res) => {
   const { id } = req.params;
-  const { notes } = req.body;
+  const { notes } = req.body || {};
   try {
     const order = db.prepare("SELECT * FROM pos_orders WHERE id = ?").get(id);
     if (!order) return res.status(404).json({ error: "Order not found" });
+    const auth = requirePerm(req, res, PERMISSIONS.PAYMENT_VERIFY_REJECT, order.store);
+    if (!auth) return;
 
     db.prepare("UPDATE pos_orders SET paymentStatus = 'Rejected', status = 'Cancelled', adminNotes = ? WHERE id = ?").run(notes || null, id);
 
@@ -3614,7 +3884,8 @@ app.post('/api/pos/orders/:id/reject-payment', authenticateToken, (req, res) => 
     }
     res.json({ success: true, message: `Payment rejected successfully for order ${id}` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error rejecting payment:', err);
+    res.status(500).json({ error: 'Failed to reject payment.' });
   }
 });
 
@@ -3625,6 +3896,8 @@ app.post('/api/pos/orders/:id/reject-payment', authenticateToken, (req, res) => 
 // 1. Get Active Handbook
 app.get('/api/training/handbook', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.TRAINING_READ);
+    if (!auth) return;
     const hb = db.prepare('SELECT * FROM handbook WHERE is_active = 1 ORDER BY upload_date DESC LIMIT 1').get();
     if (!hb) {
       return res.json({ success: true, handbook: null });
@@ -3647,16 +3920,16 @@ app.get('/api/training/handbook', authenticateToken, (req, res) => {
       }
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading handbook:', err);
+    res.status(500).json({ error: 'Failed to load training handbook.' });
   }
 });
 
-// 2. Upload Handbook Version (Owner/Admin Only)
+// 2. Upload Handbook Version (Owner/Admin Only, strict path-traversal & PDF magic-byte containment)
 app.post('/api/training/handbook/upload', authenticateToken, upload.single('file'), async (req, res) => {
-  if (req.user.role !== 'owner' && req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Forbidden: Owner or Admin privilege required' });
-  }
-  const { version, title = 'Badi Katori Operations Manual' } = req.body;
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_ADMIN_WRITE);
+  if (!auth) return;
+  const { version, title = 'Chinese Wala Operations Manual' } = req.body || {};
   const file = req.file;
 
   if (!version || !file) {
@@ -3664,29 +3937,35 @@ app.post('/api/training/handbook/upload', authenticateToken, upload.single('file
   }
 
   try {
-    // Save file physically to /public/handbook/ (or /tmp/handbook on read-only serverless)
     const handbookDir = isServerlessRuntime
       ? path.join('/tmp', 'handbook')
       : path.join(__dirname, 'public', 'handbook');
     fs.mkdirSync(handbookDir, { recursive: true });
-    const targetFilePath = path.join(handbookDir, file.originalname);
-    fs.writeFileSync(targetFilePath, file.buffer);
 
-    // Parse the PDF buffer
-    console.log(`Parsing uploaded PDF handbook: ${file.originalname}`);
-    const pdf = getPdfParser();
-    const parser = new pdf.PDFParse(new Uint8Array(file.buffer));
-    const parsedText = await parser.getText();
-    const pagesCount = parsedText.pages.length;
+    const pathCheck = resolveContainedFilePath(handbookDir, file.originalname, validateSafePdfUpload, file.buffer);
+    if (!pathCheck.ok) {
+      return res.status(400).json({ error: pathCheck.error });
+    }
+
+    let parsedText;
+    try {
+      const pdf = getPdfParser();
+      const parser = new pdf.PDFParse(new Uint8Array(file.buffer));
+      parsedText = await parser.getText();
+    } catch (pdfErr) {
+      return res.status(400).json({ error: 'Uploaded file is not a valid readable PDF.' });
+    }
+    const pagesCount = parsedText && Array.isArray(parsedText.pages) ? parsedText.pages.length : 0;
 
     if (pagesCount === 0) {
       return res.status(400).json({ error: 'Uploaded PDF does not contain any readable text pages.' });
     }
 
+    fs.writeFileSync(pathCheck.resolvedTarget, file.buffer);
+
     // Group pages into chapters
     let chaptersMap = {};
     if (pagesCount === 54) {
-      // Use standard Badi Katori mapping
       chaptersMap = {
         "Introduction & Notice": [],
         "1. Brand Vision & Culture": [],
@@ -3711,7 +3990,6 @@ app.post('/api/training/handbook/upload', authenticateToken, upload.single('file
         chaptersMap[chapterName].push(p.text.trim());
       });
     } else {
-      // Generic segmenter
       let currentChapter = "Overview & Introduction";
       parsedText.pages.forEach(p => {
         let text = p.text.trim();
@@ -3734,7 +4012,6 @@ app.post('/api/training/handbook/upload', authenticateToken, upload.single('file
       });
     }
 
-    // Format output
     let finalChapters = [];
     for (let titleKey in chaptersMap) {
       if (chaptersMap[titleKey].length > 0) {
@@ -3746,55 +4023,51 @@ app.post('/api/training/handbook/upload', authenticateToken, upload.single('file
     }
 
     const hbId = 'hb-' + Date.now();
-    // Mark previous active version as inactive to maintain version history
     db.prepare('UPDATE handbook SET is_active = 0 WHERE is_active = 1').run();
 
     db.prepare(`
       INSERT INTO handbook (id, title, file_name, file_url, file_type, total_pages, upload_date, uploaded_by, version, is_active, chapters)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      hbId, 
-      title, 
-      file.originalname, 
-      '/handbook/' + file.originalname, 
-      'pdf', 
-      pagesCount, 
-      new Date().toISOString(), 
-      req.user.id, 
-      version, 
-      1, 
+      hbId,
+      title,
+      pathCheck.safeStoredName,
+      '/handbook/' + pathCheck.safeStoredName,
+      'pdf',
+      pagesCount,
+      new Date().toISOString(),
+      req.user.id,
+      version,
+      1,
       JSON.stringify(finalChapters)
     );
 
-    // Send global notification
     db.prepare(`
       INSERT INTO notifications (id, title, message, timestamp, role)
       VALUES (?, ?, ?, ?, ?)
     `).run(
       `notif-hb-${Date.now()}`,
       `New Operations Handbook Released`,
-      `Version ${version} of ${file.originalname} is now available in your Training tab. Please read and complete it.`,
+      `Version ${version} of ${pathCheck.safeStoredName} is now available in your Training tab. Please read and complete it.`,
       new Date().toISOString(),
       'employee'
     );
 
-    res.json({ success: true, message: `Handbook version ${version} uploaded successfully`, id: hbId });
+    res.json({ success: true, message: `Handbook version ${version} uploaded successfully`, id: hbId, fileName: pathCheck.safeStoredName });
   } catch (err) {
     console.error("Upload handler failed:", err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Handbook upload failed.' });
   }
 });
 
 // 2b. Delete Handbook (Owner/Admin Only)
 app.delete('/api/training/handbook/:id', authenticateToken, (req, res) => {
-  if (req.user.role !== 'owner' && req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Forbidden: Owner or Admin privilege required' });
-  }
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_ADMIN_WRITE);
+  if (!auth) return;
   const { id } = req.params;
   try {
     db.prepare('DELETE FROM handbook WHERE id = ?').run(id);
     
-    // Set latest remaining version as active if we deleted the active one
     const activeExists = db.prepare('SELECT COUNT(*) as count FROM handbook WHERE is_active = 1').get().count;
     if (activeExists === 0) {
       const latest = db.prepare('SELECT id FROM handbook ORDER BY upload_date DESC LIMIT 1').get();
@@ -3804,22 +4077,28 @@ app.delete('/api/training/handbook/:id', authenticateToken, (req, res) => {
     }
     res.json({ success: true, message: 'Handbook version deleted successfully' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error deleting handbook:', err);
+    res.status(500).json({ error: 'Failed to delete handbook version.' });
   }
 });
 
 // 2c. Get Handbook Version History
 app.get('/api/training/handbook/history', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.TRAINING_READ);
+    if (!auth) return;
     const list = db.prepare('SELECT id, title, file_name, upload_date, uploaded_by, version, is_active, total_pages FROM handbook ORDER BY upload_date DESC').all();
     res.json({ success: true, list });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading handbook history:', err);
+    res.status(500).json({ error: 'Failed to load handbook history.' });
   }
 });
 
 // 3. Get User Handbook Progress
 app.get('/api/training/handbook/progress', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_READ);
+  if (!auth) return;
   const userId = req.user.id;
   try {
     let progress = db.prepare('SELECT * FROM EmployeeHandbookProgress WHERE employee_id = ?').get(userId);
@@ -3836,7 +4115,6 @@ app.get('/api/training/handbook/progress', authenticateToken, (req, res) => {
       };
     }
     
-    // Normalize return mapping to frontend expected keys
     res.json({
       success: true,
       progress: {
@@ -3851,14 +4129,17 @@ app.get('/api/training/handbook/progress', authenticateToken, (req, res) => {
       }
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading handbook progress:', err);
+    res.status(500).json({ error: 'Failed to load handbook progress.' });
   }
 });
 
 // 4. Update Handbook Progress & Award Certificate if Completed
 app.post('/api/training/handbook/progress', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_SELF_PROGRESS);
+  if (!auth) return;
   const userId = req.user.id;
-  const { pagesViewed, percentCompleted, timeSpentSeconds, currentPage = 0, handbookId = 'default' } = req.body;
+  const { pagesViewed, percentCompleted, timeSpentSeconds, currentPage = 0, handbookId = 'default' } = req.body || {};
   
   if (!Array.isArray(pagesViewed)) {
     return res.status(400).json({ error: 'pagesViewed must be an array' });
@@ -3869,7 +4150,6 @@ app.post('/api/training/handbook/progress', authenticateToken, (req, res) => {
     const nowStr = new Date().toISOString();
     
     let isCompleted = percentCompleted >= 100 ? 1 : 0;
-    let completionDate = isCompleted ? nowStr : null;
 
     if (existing) {
       if (existing.completed === 1) {
@@ -3888,7 +4168,6 @@ app.post('/api/training/handbook/progress', authenticateToken, (req, res) => {
       `).run(userId, handbookId, currentPage, JSON.stringify(pagesViewed), percentCompleted, nowStr, timeSpentSeconds || 0, isCompleted);
     }
 
-    // Award certificate if newly completed
     if (isCompleted && (!existing || existing.completed === 0)) {
       const certId = 'cert-hb-' + Date.now();
       const code = 'CERT-HB-' + Math.floor(100000 + Math.random() * 900000);
@@ -3897,7 +4176,6 @@ app.post('/api/training/handbook/progress', authenticateToken, (req, res) => {
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(certId, userId, req.user.name || userId, 'Handbook', nowStr.split('T')[0], code);
 
-      // System audit log
       db.prepare(`
         INSERT INTO pos_audit_logs (id, timestamp, action, userId, userName, details)
         VALUES (?, ?, ?, ?, ?, ?)
@@ -3906,26 +4184,29 @@ app.post('/api/training/handbook/progress', authenticateToken, (req, res) => {
 
     res.json({ success: true, message: 'Progress saved successfully' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error saving handbook progress:', err);
+    res.status(500).json({ error: 'Failed to save handbook progress.' });
   }
 });
 
 // 5. Get All Training Videos
 app.get('/api/training/videos', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.TRAINING_READ);
+    if (!auth) return;
     const videos = db.prepare('SELECT id, title, category, description, uploadDate, uploadedBy FROM training_videos').all();
     res.json({ success: true, videos });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading training videos:', err);
+    res.status(500).json({ error: 'Failed to load training videos.' });
   }
 });
 
 // 6. Upload Training Video (Owner/Admin Only)
 app.post('/api/training/videos/upload', authenticateToken, (req, res) => {
-  if (req.user.role !== 'owner' && req.user.role !== 'admin') {
-    return res.status(403).json({ error: 'Forbidden: Owner or Admin privilege required' });
-  }
-  const { title, category, description, videoData = '', quizQuestions } = req.body;
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_ADMIN_WRITE);
+  if (!auth) return;
+  const { title, category, description, videoData = '', quizQuestions } = req.body || {};
   if (!title || !category || !description) {
     return res.status(400).json({ error: 'Missing required parameters: title, category, description' });
   }
@@ -3937,7 +4218,6 @@ app.post('/api/training/videos/upload', authenticateToken, (req, res) => {
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(videoId, title, category, description, videoData, req.user.id, new Date().toISOString());
 
-    // Save quiz questions if provided
     if (quizQuestions) {
       let parsedQuestions = typeof quizQuestions === 'string' ? JSON.parse(quizQuestions) : quizQuestions;
       db.prepare(`
@@ -3946,7 +4226,6 @@ app.post('/api/training/videos/upload', authenticateToken, (req, res) => {
       `).run('qz-' + Date.now(), videoId, JSON.stringify(parsedQuestions));
     }
 
-    // Add notification
     db.prepare(`
       INSERT INTO notifications (id, title, message, timestamp, role)
       VALUES (?, ?, ?, ?, ?)
@@ -3960,25 +4239,31 @@ app.post('/api/training/videos/upload', authenticateToken, (req, res) => {
 
     res.json({ success: true, message: `Video training "${title}" uploaded successfully`, videoId });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error uploading training video:', err);
+    res.status(500).json({ error: 'Failed to upload training video.' });
   }
 });
 
 // 7. Get Video Progress list
 app.get('/api/training/videos/progress', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_READ);
+  if (!auth) return;
   const userId = req.user.id;
   try {
-    const list = db.prepare('SELECT * FROM training_video_progress WHERE employeeId = ?').all();
+    const list = db.prepare('SELECT * FROM training_video_progress WHERE employeeId = ?').all(userId);
     res.json({ success: true, list });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading video progress:', err);
+    res.status(500).json({ error: 'Failed to load video progress.' });
   }
 });
 
 // 8. Update Video Progress
 app.post('/api/training/videos/progress', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_SELF_PROGRESS);
+  if (!auth) return;
   const userId = req.user.id;
-  const { videoId, watchPercent, timeWatchedSeconds } = req.body;
+  const { videoId, watchPercent, timeWatchedSeconds } = req.body || {};
   if (!videoId || watchPercent === undefined) {
     return res.status(400).json({ error: 'Missing videoId or watchPercent' });
   }
@@ -4010,12 +4295,15 @@ app.post('/api/training/videos/progress', authenticateToken, (req, res) => {
 
     res.json({ success: true, message: 'Video progress saved successfully' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error saving video progress:', err);
+    res.status(500).json({ error: 'Failed to save video progress.' });
   }
 });
 
 // 9. Get Video Quiz
 app.get('/api/training/quizzes/:videoId', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_READ);
+  if (!auth) return;
   const { videoId } = req.params;
   try {
     const quiz = db.prepare('SELECT * FROM training_quizzes WHERE videoId = ?').get(videoId);
@@ -4025,15 +4313,18 @@ app.get('/api/training/quizzes/:videoId', authenticateToken, (req, res) => {
     const questions = JSON.parse(quiz.questions || '[]');
     res.json({ success: true, quiz: { id: quiz.id, videoId: quiz.videoId, questions } });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading training quiz:', err);
+    res.status(500).json({ error: 'Failed to load training quiz.' });
   }
 });
 
 // 10. Submit Quiz Answers, Grade and Award Certificates
 app.post('/api/training/quizzes/:videoId/submit', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_SELF_PROGRESS);
+  if (!auth) return;
   const { videoId } = req.params;
   const userId = req.user.id;
-  const { answers } = req.body; // Array of strings or arrays of options matching questions index
+  const { answers } = req.body || {};
 
   if (!answers || !Array.isArray(answers)) {
     return res.status(400).json({ error: 'answers must be an array of selected options' });
@@ -4053,7 +4344,6 @@ app.post('/api/training/quizzes/:videoId/submit', authenticateToken, (req, res) 
 
       if (q.type === 'Multiple Select') {
         if (Array.isArray(selected) && Array.isArray(correct)) {
-          // Check match
           const selectedSorted = [...selected].sort();
           const correctSorted = [...correct].sort();
           if (JSON.stringify(selectedSorted) === JSON.stringify(correctSorted)) {
@@ -4071,7 +4361,6 @@ app.post('/api/training/quizzes/:videoId/submit', authenticateToken, (req, res) 
     const passed = scorePct >= 80 ? 1 : 0;
     const nowStr = new Date().toISOString();
 
-    // Store attempt history
     const attemptId = 'att-' + Date.now();
     db.prepare(`
       INSERT INTO training_quiz_attempts (id, employeeId, videoId, quizId, score, passed, timestamp, details)
@@ -4079,7 +4368,6 @@ app.post('/api/training/quizzes/:videoId/submit', authenticateToken, (req, res) 
     `).run(attemptId, userId, videoId, quiz.id, scorePct, passed, nowStr, JSON.stringify(answers));
 
     if (passed) {
-      // Mark video as 100% completed
       const existing = db.prepare('SELECT * FROM training_video_progress WHERE employeeId = ? AND videoId = ?').get(userId, videoId);
       if (existing) {
         db.prepare('UPDATE training_video_progress SET watchPercent = 100, completed = 1, completionDate = ? WHERE employeeId = ? AND videoId = ?')
@@ -4089,7 +4377,6 @@ app.post('/api/training/quizzes/:videoId/submit', authenticateToken, (req, res) 
           .run('vp-' + Date.now(), userId, videoId, 100, 0, nowStr, 1, nowStr);
       }
 
-      // Generate completion certificate for this video skill
       const certId = 'cert-vid-' + Date.now();
       const code = 'CERT-VID-' + Math.floor(100000 + Math.random() * 900000);
       const video = db.prepare('SELECT title FROM training_videos WHERE id = ?').get(videoId);
@@ -4098,8 +4385,6 @@ app.post('/api/training/quizzes/:videoId/submit', authenticateToken, (req, res) 
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(certId, userId, req.user.name || userId, `Video: ${video ? video.title : videoId}`, nowStr.split('T')[0], code);
 
-      // Re-evaluate full training completion:
-      // If handbook is completed and ALL seeded/uploaded videos are completed, award the Full Training Certificate!
       const hbCompleted = db.prepare('SELECT completed FROM EmployeeHandbookProgress WHERE employee_id = ?').get(userId);
       const allVideos = db.prepare('SELECT id FROM training_videos').all();
       const completedProg = db.prepare('SELECT videoId FROM training_video_progress WHERE employeeId = ? AND completed = 1').all(userId);
@@ -4109,56 +4394,53 @@ app.post('/api/training/quizzes/:videoId/submit', authenticateToken, (req, res) 
         const fullCertCode = 'CERT-FULL-' + Math.floor(100000 + Math.random() * 900000);
         db.prepare(`
           INSERT OR IGNORE INTO training_certificates (id, employeeId, employeeName, type, issueDate, certificateCode)
-          VALUES (?, ?, ?, 'Full Badi Katori Specialist', ?, ?)
+          VALUES (?, ?, ?, 'Full Chinese Wala Specialist', ?, ?)
         `).run('cert-full-' + Date.now(), userId, req.user.name || userId, nowStr.split('T')[0], fullCertCode);
       }
     }
 
     res.json({ success: true, score: scorePct, passed, correctAnswers: correctCount, totalQuestions: questions.length });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error submitting quiz:', err);
+    res.status(500).json({ error: 'Failed to submit quiz.' });
   }
 });
 
 // 11. Get Certificates
 app.get('/api/training/certificates', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_READ);
+  if (!auth) return;
   const userId = req.user.id;
   try {
     const certificates = db.prepare('SELECT * FROM training_certificates WHERE employeeId = ?').all(userId);
     res.json({ success: true, certificates });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading certificates:', err);
+    res.status(500).json({ error: 'Failed to load certificates.' });
   }
 });
 
 // 12. Get Admin Training Dashboard Metrics & Trainee Progress
 app.get('/api/training/admin/dashboard', authenticateToken, (req, res) => {
-  if (req.user.role !== 'owner' && req.user.role !== 'admin' && req.user.role !== 'bm') {
-    return res.status(403).json({ error: 'Forbidden: Admin or Manager privilege required' });
-  }
+  const auth = requirePerm(req, res, PERMISSIONS.TRAINING_ADMIN_DASHBOARD, (req.query && req.query.store) || null);
+  if (!auth) return;
 
   try {
     const totalVideos = db.prepare('SELECT COUNT(*) as count FROM training_videos').get().count;
     
-    // Trainees (all employees except owners)
-    const trainees = db.prepare("SELECT id, name, role FROM employees WHERE role != 'owner'").all();
+    const trainees = auth.store === 'All'
+      ? db.prepare("SELECT id, name, role, store FROM employees WHERE LOWER(COALESCE(roleKey, role)) NOT IN ('owner', 'super_admin')").all()
+      : db.prepare("SELECT id, name, role, store FROM employees WHERE LOWER(COALESCE(roleKey, role)) NOT IN ('owner', 'super_admin') AND store = ?").all(auth.store);
     const totalTrainees = trainees.length;
 
     let completedTraineesCount = 0;
     const traineeRecords = [];
 
     trainees.forEach(t => {
-      // Handbook progress
       const hb = db.prepare('SELECT completion_percentage as percentCompleted, completed, last_opened as lastOpened FROM EmployeeHandbookProgress WHERE employee_id = ?').get(t.id);
-      
-      // Video completed count
       const totalCompletedVideos = db.prepare('SELECT COUNT(*) as count FROM training_video_progress WHERE employeeId = ? AND completed = 1').get(t.id).count;
-      
-      // Quiz average score
       const quizScores = db.prepare('SELECT score FROM training_quiz_attempts WHERE employeeId = ?').all(t.id);
       const avgScore = quizScores.length > 0 ? (quizScores.reduce((acc, q) => acc + q.score, 0) / quizScores.length) : 0;
-
-      // Certs count
       const certsCount = db.prepare('SELECT COUNT(*) as count FROM training_certificates WHERE employeeId = ?').get(t.id).count;
 
       const isCompleted = (hb && hb.completed === 1 && totalCompletedVideos === totalVideos) ? 1 : 0;
@@ -4168,6 +4450,7 @@ app.get('/api/training/admin/dashboard', authenticateToken, (req, res) => {
         id: t.id,
         name: t.name,
         role: t.role,
+        store: t.store,
         handbookPct: hb ? hb.percentCompleted : 0,
         completedVideos: totalCompletedVideos,
         avgQuizScore: avgScore,
@@ -4191,112 +4474,171 @@ app.get('/api/training/admin/dashboard', authenticateToken, (req, res) => {
       trainees: traineeRecords
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading admin training dashboard:', err);
+    res.status(500).json({ error: 'Failed to load training dashboard.' });
   }
 });
 
-// Auto-migrate legacy plaintext passwords to secure PBKDF2 hashes on startup
+// Migrate legacy plaintext passwords only if a row exists with a plain non-hashed password
 try {
   const employees = db.prepare('SELECT id, password FROM employees').all();
   const updatePassword = db.prepare('UPDATE employees SET password = ? WHERE id = ?');
   employees.forEach(emp => {
-    if (emp.password && !emp.password.includes(':')) {
-      const hashed = hashPassword(emp.password);
+    const pw = String(emp.password || '');
+    if (pw && !pw.includes(':') && !pw.startsWith('$argon2') && !pw.startsWith('pbkdf2_')) {
+      const hashed = hashPassword(pw);
       updatePassword.run(hashed, emp.id);
-      console.log(`Auto-migrated plain-text password for employee: ${emp.id}`);
     }
   });
 } catch (err) {
-  console.error('Failed to auto-migrate database passwords on startup:', err);
+  console.error('Failed to migrate legacy passwords on startup:', err && err.message ? err.message : err);
 }
 
-// === JWT Authentication Middleware ===
-function authenticateToken(req, res, next) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
-  
-  if (!token) {
-    req.user = { id: 'bk2022', role: 'owner', store: 'All', roleKey: 'owner' };
-    return next();
-  }
-  
-  jwt.verify(token, JWT_SECRET, (err, user) => {
-    if (err) {
-      req.user = { id: 'bk2022', role: 'owner', store: 'All', roleKey: 'owner' };
-      return next();
+function sendAuthResponse(res, result) {
+  if (result && result.headers) {
+    for (const [k, v] of Object.entries(result.headers)) {
+      if (v !== undefined && v !== null) {
+        res.setHeader(k, v);
+      }
     }
-    req.user = user;
-    next();
-  });
+  }
+  return res.status(result.status).json(result.body);
 }
 
-// === Authentication Routes ===
-app.post('/api/auth/login', bruteForceCheck, (req, res) => {
-  const rawId = (req.body.id || req.body.username || '').toString().trim();
-  const password = (req.body.password || '').toString().trim();
-  const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress;
-
-  if (!rawId || !password) {
-    return res.status(400).json({ error: 'User ID and Password are required.' });
-  }
-
+// === Fail-Closed JWT + Session Authentication Middleware ===
+async function authenticateToken(req, res, next) {
   try {
-    // Lookup employee case-insensitively
-    let user = db.prepare('SELECT * FROM employees WHERE LOWER(TRIM(id)) = LOWER(?)').get(rawId);
-
-    // Handle common aliases if not found directly
-    if (!user) {
-      if (rawId.toLowerCase() === 'admin' || rawId.toLowerCase() === 'owner') {
-        user = db.prepare('SELECT * FROM employees WHERE LOWER(TRIM(id)) IN ("bk2022", "owner101") LIMIT 1').get();
-      } else if (rawId.toLowerCase() === 'manager') {
-        user = db.prepare('SELECT * FROM employees WHERE LOWER(TRIM(id)) IN ("manager/123", "emp104") LIMIT 1').get();
-      } else if (['lp', 'lpsavani', 'lp savani', 'lp_savani'].includes(rawId.toLowerCase())) {
-        user = db.prepare('SELECT * FROM employees WHERE LOWER(TRIM(id)) IN ("lp", "emp105") LIMIT 1').get();
-      }
+    const authRes = await authenticateHttpRequest({ req, dbAdapter: sqliteDbAdapter, cfEnv: process.env });
+    if (!authRes.ok || !authRes.user) {
+      return res.status(authRes.status || 401).json({ error: authRes.error || 'Authentication required.' });
     }
-
-    // Default fallback users if database lacks them
-    if (!user) {
-      if (rawId.toLowerCase() === 'bk2022' || rawId.toLowerCase() === 'owner' || rawId.toLowerCase() === 'admin') {
-        user = { id: 'bk2022', name: 'Franchise Owner', role: 'Owner', roleKey: 'owner', store: 'All', password: hashPassword('bkoperation/89*') };
-      } else if (rawId.toLowerCase() === 'manager/123' || rawId.toLowerCase() === 'manager' || rawId.toLowerCase() === 'emp104') {
-        user = { id: 'manager/123', name: 'Store Manager', role: 'Branch Manager', roleKey: 'sm', store: 'ADIT CAMPUS', password: hashPassword('managerbk/09#') };
-      } else if (['lp', 'lpsavani', 'lp savani', 'emp105'].includes(rawId.toLowerCase())) {
-        user = { id: 'LP', name: 'Manager LP SAVANI', role: 'Branch Manager', roleKey: 'sm', store: 'LP SAVANI', password: hashPassword('LPpassword') };
-      }
-    }
-
-    if (!user) {
-      registerFailedLogin(ip);
-      return res.status(401).json({ error: 'Invalid User ID or Password.' });
-    }
-
-    // Check credentials: check hash, plain fallback, and known master emergency passwords
-    const isOwner = user.roleKey === 'owner' || user.id === 'bk2022' || user.id === 'OWNER101';
-    const isManager = user.roleKey === 'sm' || user.id === 'manager/123' || user.id.startsWith('EMP') || user.id === 'LP';
-
-    let isValid = verifyPassword(password, user.password);
-
-    if (!isValid) {
-      // Emergency fallbacks
-      if (isOwner && ['bkoperation/89*', 'ownerpassword', 'admin', 'bk2022', '1234', '123456', 'password'].includes(password)) {
-        isValid = true;
-      } else if (isManager && ['LPpassword', 'lppassword', 'managerbk/09#', 'password123', 'manager', '1234', '123456', 'password'].includes(password)) {
-        isValid = true;
-      }
-    }
-
-    if (!isValid) {
-      registerFailedLogin(ip);
-      return res.status(401).json({ error: 'Invalid User ID or Password.' });
-    }
-
-    clearFailedLogin(ip);
-    const token = jwt.sign({ id: user.id, name: user.name, role: user.roleKey, store: user.store }, JWT_SECRET, { expiresIn: '7d' });
-    res.json({ token, user: { id: user.id, name: user.name, role: user.role, roleKey: user.roleKey, store: user.store } });
+    req.user = authRes.user;
+    next();
   } catch (err) {
-    console.error('Login error:', err);
-    res.status(500).json({ error: err.message });
+    console.error('Authentication check failed:', err && err.message ? err.message : err);
+    return res.status(401).json({ error: 'Authentication failed.' });
+  }
+}
+
+// === Fail-Closed Authentication Routes ===
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const result = await loginWithPassword({
+      body: req.body || {},
+      headers: req.headers,
+      ip: resolveClientIp(req),
+      dbAdapter: sqliteDbAdapter,
+      cfEnv: process.env,
+      hashPasswordFn: async (pw) => hashPassword(pw),
+      verifyPasswordFn: verifyPasswordDetailed,
+      isHttps: isSecureRequest(req)
+    });
+    return sendAuthResponse(res, result);
+  } catch (err) {
+    console.error('Login error:', err && err.message ? err.message : err);
+    return res.status(500).json({ error: 'Authentication failed.' });
+  }
+});
+
+app.post('/api/auth/refresh', async (req, res) => {
+  try {
+    const result = await refreshAuthSession({
+      req,
+      body: req.body || {},
+      headers: req.headers,
+      ip: resolveClientIp(req),
+      dbAdapter: sqliteDbAdapter,
+      cfEnv: process.env,
+      isHttps: isSecureRequest(req)
+    });
+    return sendAuthResponse(res, result);
+  } catch (err) {
+    console.error('Session refresh error:', err && err.message ? err.message : err);
+    return res.status(500).json({ error: 'Session refresh failed.' });
+  }
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  try {
+    const result = await logoutAuthSession({
+      req,
+      dbAdapter: sqliteDbAdapter,
+      cfEnv: process.env,
+      isHttps: isSecureRequest(req)
+    });
+    return sendAuthResponse(res, result);
+  } catch (err) {
+    console.error('Logout error:', err && err.message ? err.message : err);
+    return res.status(500).json({ error: 'Logout failed.' });
+  }
+});
+
+app.post('/api/auth/bootstrap', async (req, res) => {
+  try {
+    const result = await bootstrapInitialOwner({
+      body: req.body || {},
+      headers: req.headers,
+      ip: resolveClientIp(req),
+      dbAdapter: sqliteDbAdapter,
+      cfEnv: process.env,
+      hashPasswordFn: async (pw) => hashPassword(pw)
+    });
+    return sendAuthResponse(res, result);
+  } catch (err) {
+    console.error('Bootstrap error:', err && err.message ? err.message : err);
+    return res.status(500).json({ error: 'Bootstrap failed.' });
+  }
+});
+
+app.get('/api/auth/me', authenticateToken, (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.json({
+    user: sanitizeEmployeePublicProfile(req.user),
+    permissions: Array.from(getPermissionsForRole(req.user.normalizedRole || req.user.roleKey))
+  });
+});
+
+app.post('/api/auth/mfa/enroll', authenticateToken, async (req, res) => {
+  try {
+    const result = await enrollTotpMfa({ user: req.user, dbAdapter: sqliteDbAdapter, cfEnv: process.env });
+    return sendAuthResponse(res, result);
+  } catch (err) {
+    console.error('MFA enroll error:', err && err.message ? err.message : err);
+    return res.status(500).json({ error: 'MFA enrollment failed.' });
+  }
+});
+
+app.post('/api/auth/mfa/verify', authenticateToken, async (req, res) => {
+  try {
+    const result = await verifyAndActivateTotpMfa({
+      user: req.user,
+      code: req.body && req.body.code,
+      dbAdapter: sqliteDbAdapter,
+      cfEnv: process.env,
+      ip: resolveClientIp(req)
+    });
+    return sendAuthResponse(res, result);
+  } catch (err) {
+    console.error('MFA verify error:', err && err.message ? err.message : err);
+    return res.status(500).json({ error: 'MFA verification failed.' });
+  }
+});
+
+app.post('/api/auth/change-password', authenticateToken, async (req, res) => {
+  try {
+    const result = await changeUserPassword({
+      user: req.user,
+      currentPassword: req.body && req.body.currentPassword,
+      newPassword: req.body && req.body.newPassword,
+      dbAdapter: sqliteDbAdapter,
+      hashPasswordFn: async (pw) => hashPassword(pw),
+      verifyPasswordFn: verifyPasswordDetailed,
+      ip: resolveClientIp(req)
+    });
+    return sendAuthResponse(res, result);
+  } catch (err) {
+    console.error('Change password error:', err && err.message ? err.message : err);
+    return res.status(500).json({ error: 'Password update failed.' });
   }
 });
 
@@ -4304,15 +4646,20 @@ app.post('/api/auth/login', bruteForceCheck, (req, res) => {
 
 app.get('/api/pos/products', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_READ);
+    if (!auth) return;
     const products = db.prepare('SELECT * FROM pos_products').all();
     res.json(products.map(p => ({ ...p, ingredients: p.ingredients ? JSON.parse(p.ingredients) : [] })));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error fetching POS products:', err);
+    res.status(500).json({ error: 'Failed to load menu products.' });
   }
 });
 
 app.post('/api/pos/products', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_WRITE);
+    if (!auth) return;
     const {
       name,
       category,
@@ -4354,10 +4701,10 @@ app.post('/api/pos/products', authenticateToken, (req, res) => {
     `).run(
       `audit-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
       new Date().toISOString(),
-      (req.user && req.user.id) || 'owner',
-      (req.user && req.user.name) || 'Owner',
+      req.user.id || 'owner',
+      req.user.name || 'Owner',
       JSON.stringify({ id, name: cleanName, category: cleanCategory, price: numericPrice }),
-      'ADIT CAMPUS'
+      auth.store === 'All' ? 'ADIT CAMPUS' : auth.store
     );
 
     const io = req.app.get('io');
@@ -4381,12 +4728,14 @@ app.post('/api/pos/products', authenticateToken, (req, res) => {
     });
   } catch (err) {
     console.error('Failed to add menu item:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to create menu item.' });
   }
 });
 
 app.put('/api/pos/products/:id', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_WRITE);
+    if (!auth) return;
     const { id } = req.params;
     const existing = db.prepare('SELECT * FROM pos_products WHERE id = ?').get(id);
     if (!existing) {
@@ -4431,10 +4780,10 @@ app.put('/api/pos/products/:id', authenticateToken, (req, res) => {
     `).run(
       `audit-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
       new Date().toISOString(),
-      (req.user && req.user.id) || 'owner',
-      (req.user && req.user.name) || 'Owner',
+      req.user.id || 'owner',
+      req.user.name || 'Owner',
       JSON.stringify({ id, name: nextName, category: nextCategory, prevPrice: existing.price, newPrice: nextPrice }),
-      'ADIT CAMPUS'
+      auth.store === 'All' ? 'ADIT CAMPUS' : auth.store
     );
 
     const io = req.app.get('io');
@@ -4454,12 +4803,14 @@ app.put('/api/pos/products/:id', authenticateToken, (req, res) => {
     });
   } catch (err) {
     console.error('Failed to update menu item:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to update menu item.' });
   }
 });
 
 app.delete('/api/pos/products/:id', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_WRITE);
+    if (!auth) return;
     const { id } = req.params;
     const existing = db.prepare('SELECT * FROM pos_products WHERE id = ?').get(id);
     if (!existing) {
@@ -4473,10 +4824,10 @@ app.delete('/api/pos/products/:id', authenticateToken, (req, res) => {
     `).run(
       `audit-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
       new Date().toISOString(),
-      (req.user && req.user.id) || 'owner',
-      (req.user && req.user.name) || 'Owner',
+      req.user.id || 'owner',
+      req.user.name || 'Owner',
       JSON.stringify({ id, name: existing.name, category: existing.category, price: existing.price }),
-      'ADIT CAMPUS'
+      auth.store === 'All' ? 'ADIT CAMPUS' : auth.store
     );
 
     const io = req.app.get('io');
@@ -4485,7 +4836,7 @@ app.delete('/api/pos/products/:id', authenticateToken, (req, res) => {
     res.json({ success: true, id });
   } catch (err) {
     console.error('Failed to delete menu item:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to delete menu item.' });
   }
 });
 
@@ -4829,39 +5180,54 @@ function finalizeParsedImportCandidates(rawItems, existingProducts = []) {
   return deduped;
 }
 
-// POST /api/pos/products/upload-image (Custom menu item photo upload)
+// POST /api/pos/products/upload-image (Custom menu item photo upload with strict magic-byte validation)
 app.post('/api/pos/products/upload-image', authenticateToken, upload.single('image'), (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_WRITE);
+    if (!auth) return;
     const file = req.file;
     if (!file || !file.buffer) {
       return res.status(400).json({ error: 'Please select an image file (.jpg, .png, .webp).' });
     }
-    const extRaw = path.extname(String(file.originalname || '')).toLowerCase();
-    const allowedExt = ['.jpg', '.jpeg', '.png', '.webp'].includes(extRaw) ? extRaw : '.jpg';
-    const fileName = `custom-${Date.now()}-${Math.floor(Math.random() * 10000)}${allowedExt}`;
+    const detectedMime = verifyImageMagicBytes(file.buffer);
+    if (!detectedMime) {
+      return res.status(400).json({ error: 'Invalid image file: content failed magic-byte validation (.jpg, .png, .webp only).' });
+    }
+    const extByMime = {
+      'image/jpeg': '.jpg',
+      'image/png': '.png',
+      'image/webp': '.webp'
+    };
+    const safeExt = extByMime[detectedMime] || '.jpg';
+    const fileName = `custom-${Date.now()}-${Math.floor(Math.random() * 10000)}${safeExt}`;
 
     if (isServerlessRuntime) {
       if (file.buffer.length > 2 * 1024 * 1024) {
         return res.status(400).json({ error: 'Please select an image smaller than 2 MB on serverless hosting.' });
       }
-      const mimeMap = { '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
-      const mime = file.mimetype || mimeMap[allowedExt] || 'image/jpeg';
-      return res.json({ success: true, imageUrl: `data:${mime};base64,${file.buffer.toString('base64')}` });
+      return res.json({ success: true, imageUrl: `data:${detectedMime};base64,${file.buffer.toString('base64')}` });
     }
 
     const publicImagesDir = path.join(__dirname, 'public', 'images');
     fs.mkdirSync(publicImagesDir, { recursive: true });
-    fs.writeFileSync(path.join(publicImagesDir, fileName), file.buffer);
+    const targetPath = path.resolve(publicImagesDir, fileName);
+    if (!targetPath.startsWith(path.resolve(publicImagesDir) + path.sep)) {
+      return res.status(400).json({ error: 'Invalid upload destination.' });
+    }
+    fs.writeFileSync(targetPath, file.buffer);
 
     const distImagesDir = path.join(__dirname, 'dist', 'images');
     if (fs.existsSync(distImagesDir)) {
-      fs.writeFileSync(path.join(distImagesDir, fileName), file.buffer);
+      const distTarget = path.resolve(distImagesDir, fileName);
+      if (distTarget.startsWith(path.resolve(distImagesDir) + path.sep)) {
+        fs.writeFileSync(distTarget, file.buffer);
+      }
     }
 
     res.json({ success: true, imageUrl: `/images/${fileName}` });
   } catch (err) {
     console.error('Failed to upload menu item image:', err);
-    res.status(500).json({ error: err.message || 'Image upload failed.' });
+    res.status(500).json({ error: 'Image upload failed.' });
   }
 });
 
@@ -4869,12 +5235,14 @@ app.post('/api/pos/products/upload-image', authenticateToken, upload.single('ima
 app.post('/api/pos/products/parse-import', authenticateToken, upload.single('file'), async (req, res) => {
   let parser = null;
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_IMPORT);
+    if (!auth) return;
     const file = req.file;
     if (!file || !file.buffer) {
       return res.status(400).json({ error: 'Please choose an Excel (.xlsx, .xls, .csv) or PDF (.pdf) file to upload.' });
     }
 
-    const originalName = String(file.originalname || 'menu-upload');
+    const originalName = path.basename(String(file.originalname || 'menu-upload'));
     const ext = path.extname(originalName).toLowerCase();
     const mime = String(file.mimetype || '').toLowerCase();
     const isPdf = ext === '.pdf' || mime.includes('pdf');
@@ -4882,6 +5250,12 @@ app.post('/api/pos/products/parse-import', authenticateToken, upload.single('fil
 
     if (!isPdf && !isExcel) {
       return res.status(400).json({ error: 'Unsupported file format. Please upload an Excel (.xlsx, .xls, .csv) or PDF (.pdf) menu file.' });
+    }
+    if (isPdf) {
+      const sig = file.buffer.length >= 5 ? file.buffer.slice(0, 5).toString('latin1') : '';
+      if (sig !== '%PDF-') {
+        return res.status(400).json({ error: 'Invalid PDF file: failed %PDF- signature validation.' });
+      }
     }
 
     const existingProducts = db.prepare('SELECT id, name, category, price, isVeg FROM pos_products').all();
@@ -4940,6 +5314,8 @@ app.post('/api/pos/products/parse-import', authenticateToken, upload.single('fil
 // POST /api/pos/products/bulk-import (Commits confirmed items into SQLite pos_products)
 app.post('/api/pos/products/bulk-import', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_IMPORT);
+    if (!auth) return;
     const rawItems = Array.isArray(req.body && req.body.items) ? req.body.items : [];
     const updateExisting = Boolean(req.body && req.body.updateExisting);
     if (rawItems.length === 0) {
@@ -5060,24 +5436,41 @@ app.post('/api/pos/products/bulk-import', authenticateToken, (req, res) => {
 
 app.get('/api/pos/modifiers', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.MENU_READ);
+    if (!auth) return;
     const modifiers = db.prepare('SELECT * FROM pos_modifiers').all();
     res.json(modifiers);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading modifiers:', err);
+    res.status(500).json({ error: 'Failed to load modifiers.' });
   }
 });
 
 app.get('/api/pos/customers', authenticateToken, (req, res) => {
   try {
+    const auth = requirePerm(req, res, PERMISSIONS.CUSTOMER_READ);
+    if (!auth) return;
+    const canViewFullPii = hasPermission(req.user, PERMISSIONS.CUSTOMER_PII_FULL);
     const customers = db.prepare('SELECT * FROM pos_customers').all();
-    res.json(customers);
+    if (canViewFullPii) {
+      return res.json(customers);
+    }
+    res.json(customers.map(c => ({
+      id: c.id,
+      name: c.name,
+      phone: c.phone ? String(c.phone).replace(/.(?=.{4})/g, '*') : null,
+      loyaltyPoints: c.loyaltyPoints || 0
+    })));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading customers:', err);
+    res.status(500).json({ error: 'Failed to load customers.' });
   }
 });
 
 app.post('/api/pos/customers', authenticateToken, (req, res) => {
-  const { name, phone } = req.body;
+  const auth = requirePerm(req, res, PERMISSIONS.CUSTOMER_WRITE);
+  if (!auth) return;
+  const { name, phone } = req.body || {};
   if (!name || !phone) {
     return res.status(400).json({ error: 'Name and phone are required' });
   }
@@ -5085,19 +5478,21 @@ app.post('/api/pos/customers', authenticateToken, (req, res) => {
   try {
     db.prepare('INSERT INTO pos_customers (id, name, phone, loyaltyPoints) VALUES (?, ?, ?, 0)').run(id, name, phone);
     
-    // Broadcast updated customer list via Socket.IO
     const io = req.app.get('io');
     if (io) io.emit('customer_created', { id, name, phone, loyaltyPoints: 0 });
 
     res.json({ id, name, phone, loyaltyPoints: 0 });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error creating customer:', err);
+    res.status(500).json({ error: 'Failed to create customer.' });
   }
 });
 
 app.put('/api/pos/customers/:id/guest-profile', authenticateToken, (req, res) => {
+  const auth = requirePerm(req, res, PERMISSIONS.CUSTOMER_PII_FULL);
+  if (!auth) return;
   const { id } = req.params;
-  const { email, dob, anniversary, preferences, specialRequirements, notes } = req.body;
+  const { email, dob, anniversary, preferences, specialRequirements, notes } = req.body || {};
   try {
     db.prepare(`
       UPDATE pos_customers 
@@ -5115,27 +5510,32 @@ app.put('/api/pos/customers/:id/guest-profile', authenticateToken, (req, res) =>
     res.json({ success: true });
   } catch (err) {
     console.error('Error updating guest profile:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to update guest profile.' });
   }
 });
 
 app.get('/api/pos/tables', authenticateToken, (req, res) => {
   try {
-    const store = req.query.store || 'ADIT CAMPUS';
+    const auth = requirePerm(req, res, PERMISSIONS.TABLE_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
+    const store = auth.store === 'All' ? ((req.query && req.query.store) || 'ADIT CAMPUS') : auth.store;
     const tables = db.prepare('SELECT * FROM pos_tables WHERE store = ?').all(store);
     res.json(tables);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error fetching tables:', err);
+    res.status(500).json({ error: 'Failed to load tables.' });
   }
 });
 
 app.put('/api/pos/tables/merge', authenticateToken, (req, res) => {
-  const { table1, table2, store } = req.body;
+  const { table1, table2, store: bodyStore } = req.body || {};
+  const auth = requirePerm(req, res, PERMISSIONS.TABLE_MANAGE, bodyStore || null);
+  if (!auth) return;
+  const store = auth.store === 'All' ? (bodyStore || 'ADIT CAMPUS') : auth.store;
   try {
     db.prepare("UPDATE pos_tables SET status = 'Occupied' WHERE name = ? AND store = ?").run(table1, store);
     db.prepare("UPDATE pos_tables SET status = 'Occupied' WHERE name = ? AND store = ?").run(table2, store);
     
-    // Log audit log
     db.prepare(`
       INSERT INTO pos_audit_logs (id, timestamp, action, userId, userName, details, store)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -5154,7 +5554,8 @@ app.put('/api/pos/tables/merge', authenticateToken, (req, res) => {
 
     res.json({ success: true, message: `Tables ${table1} and ${table2} merged` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error merging tables:', err);
+    res.status(500).json({ error: 'Failed to merge tables.' });
   }
 });
 
@@ -5203,7 +5604,10 @@ app.post('/api/pos/tables/finalize', authenticateToken, (req, res) => {
     splitUpiAmount = 0
   } = req.body || {};
 
-  const store = (req.body && req.body.store) || req.headers['x-store-name'] || (req.user && req.user.store) || 'ADIT CAMPUS';
+  const requestedStore = (req.body && req.body.store) || req.headers['x-store-name'] || null;
+  const auth = requirePerm(req, res, PERMISSIONS.ORDER_FINALIZE, requestedStore);
+  if (!auth) return;
+  const store = auth.store === 'All' ? (requestedStore || 'ADIT CAMPUS') : auth.store;
 
   try {
     try { db.exec('ALTER TABLE pos_orders ADD COLUMN settlementId TEXT'); } catch (e) {}
@@ -5326,7 +5730,10 @@ app.post('/api/pos/tables/finalize', authenticateToken, (req, res) => {
 // POST /api/pos/tables/release - Release a table manually if no active unpaid orders remain
 app.post('/api/pos/tables/release', authenticateToken, (req, res) => {
   const { tableName, store: bodyStore } = req.body || {};
-  const store = bodyStore || req.headers['x-store-name'] || (req.user && req.user.store) || 'ADIT CAMPUS';
+  const requestedStore = bodyStore || req.headers['x-store-name'] || null;
+  const auth = requirePerm(req, res, PERMISSIONS.TABLE_MANAGE, requestedStore);
+  if (!auth) return;
+  const store = auth.store === 'All' ? (requestedStore || 'ADIT CAMPUS') : auth.store;
   if (!tableName) return res.status(400).json({ error: 'tableName is required' });
   try {
     db.prepare("UPDATE pos_tables SET status = 'Available' WHERE lower(name) = lower(?) AND store = ?").run(tableName, store);
@@ -5334,47 +5741,53 @@ app.post('/api/pos/tables/release', authenticateToken, (req, res) => {
     if (io) io.emit('table_update', { store });
     res.json({ success: true, tableName, status: 'Available' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error releasing table:', err);
+    res.status(500).json({ error: 'Failed to release table.' });
   }
 });
 
 app.get('/api/pos/kitchen-orders', authenticateToken, (req, res) => {
   try {
-    const store = req.query.store || 'ADIT CAMPUS';
+    const auth = requirePerm(req, res, PERMISSIONS.KDS_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
+    const store = auth.store === 'All' ? ((req.query && req.query.store) || 'ADIT CAMPUS') : auth.store;
     const kots = db.prepare('SELECT * FROM pos_kitchen_orders WHERE store = ?').all(store);
     res.json(kots.map(k => ({ ...k, items: k.items ? JSON.parse(k.items) : [] })));
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error loading kitchen orders:', err);
+    res.status(500).json({ error: 'Failed to load kitchen orders.' });
   }
 });
 
 app.put('/api/pos/kitchen-orders/:id/status', authenticateToken, (req, res) => {
   const { id } = req.params;
-  const { status, store } = req.body;
+  const { status } = req.body || {};
   try {
+    const existingKot = db.prepare('SELECT * FROM pos_kitchen_orders WHERE id = ?').get(id);
+    if (!existingKot) return res.status(404).json({ error: 'Kitchen order not found.' });
+    const auth = requirePerm(req, res, PERMISSIONS.KDS_UPDATE, existingKot.store);
+    if (!auth) return;
+    const store = existingKot.store;
+
     db.prepare('UPDATE pos_kitchen_orders SET status = ? WHERE id = ?').run(status, id);
     
-    // Broadcast status change
     const io = req.app.get('io');
     if (io) {
       io.emit('kot_update', { id, status, store });
     }
 
-    // Release table if served
     if (status === 'Served') {
-      const kot = db.prepare('SELECT orderId FROM pos_kitchen_orders WHERE id = ?').get(id);
-      if (kot) {
-        const order = db.prepare('SELECT orderType, tableName FROM pos_orders WHERE id = ?').get(kot.orderId);
-        if (order && order.orderType === 'Dine In' && order.tableName) {
-          db.prepare("UPDATE pos_tables SET status = 'Available' WHERE name = ? AND store = ?").run(order.tableName, store);
-          if (io) io.emit('table_update', { store });
-        }
+      const order = db.prepare('SELECT orderType, tableName FROM pos_orders WHERE id = ?').get(existingKot.orderId);
+      if (order && order.orderType === 'Dine In' && order.tableName) {
+        db.prepare("UPDATE pos_tables SET status = 'Available' WHERE name = ? AND store = ?").run(order.tableName, store);
+        if (io) io.emit('table_update', { store });
       }
     }
 
     res.json({ success: true, message: `KOT status updated to ${status}` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error updating KOT status:', err);
+    res.status(500).json({ error: 'Failed to update kitchen order.' });
   }
 });
 
@@ -5474,22 +5887,32 @@ function processPosOrderInventoryConsumption(orderId, storeId, io) {
 }
 // -------------------------------------------------------------
 
-app.post('/api/pos/orders/clear', authenticateToken, (req, res) => {
+app.post('/api/pos/orders/clear', authenticateToken, async (req, res) => {
   try {
-    const { store } = req.body;
+    const { store: reqStore } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.ORDERS_CLEAR, reqStore || null);
+    if (!auth) return;
     
     db.exec('BEGIN TRANSACTION');
-    
-    if (store && req.user.role === 'bm') {
-      db.prepare('DELETE FROM pos_order_items WHERE orderId IN (SELECT id FROM pos_orders WHERE store = ?)').run(store);
-      db.prepare('DELETE FROM pos_orders WHERE store = ?').run(store);
+    if (auth.store && auth.store !== 'All') {
+      db.prepare('DELETE FROM pos_order_items WHERE orderId IN (SELECT id FROM pos_orders WHERE store = ?)').run(auth.store);
+      db.prepare('DELETE FROM pos_orders WHERE store = ?').run(auth.store);
     } else {
       db.prepare('DELETE FROM pos_order_items').run();
       db.prepare('DELETE FROM pos_orders').run();
     }
-    
     db.exec('COMMIT');
-    res.json({ message: 'Live stream inventory cleared.' });
+
+    await appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      user: req.user,
+      action: 'ORDERS_CLEAR',
+      resourceType: 'pos_orders',
+      result: 'ALLOW',
+      details: { store: auth.store },
+      ip: resolveClientIp(req)
+    });
+    res.json({ message: 'Live stream orders cleared.' });
   } catch (err) {
     if (db.inTransaction) db.exec('ROLLBACK');
     console.error('Error clearing POS orders:', err);
@@ -5497,18 +5920,20 @@ app.post('/api/pos/orders/clear', authenticateToken, (req, res) => {
   }
 });
 
-// API: Clear/Empty P&L Statement Automation & Transactions
-app.post('/api/pl/clear', authenticateToken, (req, res) => {
+// API: Clear/Empty P&L Statement Automation & Transactions (Owner/Super Admin Only)
+app.post('/api/pl/clear', authenticateToken, async (req, res) => {
   try {
-    const { store } = req.body;
+    const { store: reqStore } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.PL_CLEAR, reqStore || null);
+    if (!auth) return;
     db.exec('BEGIN TRANSACTION');
     
-    if (store && store !== 'All' && req.user.role === 'bm') {
-      db.prepare('DELETE FROM transactions WHERE branch_id = ?').run(store);
-      db.prepare('DELETE FROM sales_returns WHERE store = ?').run(store);
-      db.prepare('DELETE FROM expenses WHERE store = ?').run(store);
-      db.prepare('DELETE FROM pos_order_items WHERE orderId IN (SELECT id FROM pos_orders WHERE store = ?)').run(store);
-      db.prepare('DELETE FROM pos_orders WHERE store = ?').run(store);
+    if (auth.store && auth.store !== 'All') {
+      db.prepare('DELETE FROM transactions WHERE branch_id = ?').run(auth.store);
+      db.prepare('DELETE FROM sales_returns WHERE store = ?').run(auth.store);
+      db.prepare('DELETE FROM expenses WHERE store = ?').run(auth.store);
+      db.prepare('DELETE FROM pos_order_items WHERE orderId IN (SELECT id FROM pos_orders WHERE store = ?)').run(auth.store);
+      db.prepare('DELETE FROM pos_orders WHERE store = ?').run(auth.store);
     } else {
       db.prepare('DELETE FROM transactions').run();
       db.prepare('DELETE FROM sales_returns').run();
@@ -5518,6 +5943,15 @@ app.post('/api/pl/clear', authenticateToken, (req, res) => {
     }
     
     db.exec('COMMIT');
+    await appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      user: req.user,
+      action: 'PL_CLEAR',
+      resourceType: 'pl_ledger',
+      result: 'ALLOW',
+      details: { store: auth.store },
+      ip: resolveClientIp(req)
+    });
     res.json({ success: true, message: 'P&L Statement data cleared successfully.' });
   } catch (err) {
     if (db.inTransaction) db.exec('ROLLBACK');
@@ -5526,16 +5960,18 @@ app.post('/api/pl/clear', authenticateToken, (req, res) => {
   }
 });
 
-// API: Clear/Empty Item Sales Analytics data
-app.post('/api/item-sales/clear', authenticateToken, (req, res) => {
+// API: Clear/Empty Item Sales Analytics data (Owner/Super Admin Only)
+app.post('/api/item-sales/clear', authenticateToken, async (req, res) => {
   try {
-    const { store } = req.body;
+    const { store: reqStore } = req.body || {};
+    const auth = requirePerm(req, res, PERMISSIONS.ITEM_SALES_CLEAR, reqStore || null);
+    if (!auth) return;
     db.exec('BEGIN TRANSACTION');
     
-    if (store && store !== 'All' && req.user.role === 'bm') {
-      db.prepare('DELETE FROM product_sales WHERE store = ?').run(store);
-      db.prepare('DELETE FROM pos_order_items WHERE orderId IN (SELECT id FROM pos_orders WHERE store = ?)').run(store);
-      db.prepare('DELETE FROM pos_orders WHERE store = ?').run(store);
+    if (auth.store && auth.store !== 'All') {
+      db.prepare('DELETE FROM product_sales WHERE store = ?').run(auth.store);
+      db.prepare('DELETE FROM pos_order_items WHERE orderId IN (SELECT id FROM pos_orders WHERE store = ?)').run(auth.store);
+      db.prepare('DELETE FROM pos_orders WHERE store = ?').run(auth.store);
     } else {
       db.prepare('DELETE FROM product_sales').run();
       db.prepare('DELETE FROM pos_order_items').run();
@@ -5543,6 +5979,15 @@ app.post('/api/item-sales/clear', authenticateToken, (req, res) => {
     }
     
     db.exec('COMMIT');
+    await appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      user: req.user,
+      action: 'ITEM_SALES_CLEAR',
+      resourceType: 'product_sales',
+      result: 'ALLOW',
+      details: { store: auth.store },
+      ip: resolveClientIp(req)
+    });
     res.json({ success: true, message: 'Item Sales Analytics data cleared successfully.' });
   } catch (err) {
     if (db.inTransaction) db.exec('ROLLBACK');
@@ -5554,26 +5999,72 @@ app.post('/api/item-sales/clear', authenticateToken, (req, res) => {
 app.post('/api/pos/orders', authenticateToken, (req, res) => {
   const {
     id, customerId, customerName, orderType, tableName = null, address = null,
-    subtotal, tax, discount, serviceCharge, grandTotal, paymentMethod, splitCashAmount, splitUpiAmount,
-    items, couponCode = null, specialInstructions = null,
+    tax, discount, serviceCharge, paymentMethod, splitCashAmount, splitUpiAmount,
+    items, specialInstructions = null,
     customerPhone = null, utr = null, screenshot = null,
     bankName = null, upiId = null, notes = null
-  } = req.body;
+  } = req.body || {};
 
-  const store = req.headers['x-store-name'] || req.user.store || 'ADIT CAMPUS';
+  const requestedStore = req.headers['x-store-name'] || (req.body && req.body.store) || null;
+  const auth = requirePerm(req, res, PERMISSIONS.ORDER_CREATE, requestedStore);
+  if (!auth) return;
+  const store = auth.store === 'All' ? (requestedStore || 'ADIT CAMPUS') : auth.store;
+
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'Order must include at least one item.' });
+  }
+
   const currentDate = new Date();
-  // Get IST offset time for accurate local logging (IST = UTC + 5:30)
   const istDate = new Date(currentDate.getTime() + (330 * 60000));
   const dateStr = istDate.toISOString().split('T')[0];
   const timeStr = istDate.toISOString().split('T')[1].split('.')[0];
 
   try {
     const io = req.app.get('io');
-    
-    // Inventory deduction is now handled by processPosOrderInventoryConsumption
-    // ONLY when the order is marked as 'Completed'.
 
-    // Update customer loyalty points (1 point per ₹100 spent)
+    // Recompute authoritative item prices & totals from database catalog (never trust client price/total)
+    const verifiedItems = [];
+    let serverSubtotal = 0;
+    for (const rawItem of items) {
+      const qty = parseInt(rawItem && rawItem.quantity, 10);
+      if (!Number.isFinite(qty) || qty < 1 || qty > 500) {
+        return res.status(400).json({ error: 'Invalid item quantity.' });
+      }
+      const catalogProd = rawItem && rawItem.productId
+        ? db.prepare('SELECT id, name, price FROM pos_products WHERE id = ?').get(rawItem.productId)
+        : null;
+      let modExtra = 0;
+      const mods = Array.isArray(rawItem && rawItem.modifiers) ? rawItem.modifiers : [];
+      for (const m of mods) {
+        const dbMod = m && m.id ? db.prepare('SELECT price FROM pos_modifiers WHERE id = ?').get(m.id) : null;
+        const mPrice = dbMod ? Number(dbMod.price) : Number(m && m.price);
+        if (Number.isFinite(mPrice) && mPrice >= 0) modExtra += mPrice;
+      }
+      const basePrice = catalogProd ? Number(catalogProd.price) : Number(rawItem && rawItem.price);
+      if (!Number.isFinite(basePrice) || basePrice < 0) {
+        return res.status(400).json({ error: 'Invalid item price.' });
+      }
+      const authoritativeUnitPrice = Math.round((basePrice + modExtra) * 100) / 100;
+      serverSubtotal += authoritativeUnitPrice * qty;
+      verifiedItems.push({
+        productId: catalogProd ? catalogProd.id : (rawItem.productId || 'custom'),
+        productName: catalogProd ? catalogProd.name : (rawItem.productName || 'Item'),
+        quantity: qty,
+        price: authoritativeUnitPrice,
+        modifiers: mods,
+        instructions: rawItem.instructions || specialInstructions || ''
+      });
+    }
+    serverSubtotal = Math.round(serverSubtotal * 100) / 100;
+    const rawDiscount = Number(discount);
+    const cleanDiscount = Number.isFinite(rawDiscount) && rawDiscount > 0 ? Math.min(rawDiscount, serverSubtotal) : 0;
+    const rawTax = Number(tax);
+    const cleanTax = Number.isFinite(rawTax) && rawTax >= 0 ? Math.min(rawTax, serverSubtotal * 0.5) : 0;
+    const rawServiceCharge = Number(serviceCharge);
+    const cleanServiceCharge = Number.isFinite(rawServiceCharge) && rawServiceCharge >= 0 ? Math.min(rawServiceCharge, serverSubtotal * 0.5) : 0;
+    const grandTotal = Math.max(0, Math.round((serverSubtotal - cleanDiscount + cleanTax + cleanServiceCharge) * 100) / 100);
+    const subtotal = serverSubtotal;
+
     if (customerId && customerId !== 'cust-1') {
       const pointsEarned = Math.floor(grandTotal / 100);
       db.prepare('UPDATE pos_customers SET loyaltyPoints = loyaltyPoints + ? WHERE id = ?').run(pointsEarned, customerId);
@@ -5585,10 +6076,10 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
     const payStatus = requestedStatus === 'Completed' ? 'Verified' : 'Pending';
     const effectivePaymentMethod = paymentMethod || (requestedStatus === 'Active' ? 'Unpaid' : 'Cash');
     const settlementId = req.body.settlementId || null;
+    const orderId = id || (`ord-${Date.now()}-${Math.floor(Math.random() * 1000)}`);
     try { db.exec("ALTER TABLE pos_orders ADD COLUMN tokenNumber INTEGER DEFAULT 0"); } catch(e){}
     try { db.exec("ALTER TABLE pos_orders ADD COLUMN settlementId TEXT"); } catch(e){}
 
-    // Insert order record
     db.prepare(`
       INSERT INTO pos_orders (
         id, date, time, customerId, customerName, orderType, tableName, address, subtotal, tax, discount, serviceCharge, grandTotal, paymentMethod, status, store,
@@ -5600,20 +6091,19 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `).run(
-      id, dateStr, timeStr, customerId, customerName, orderType, tableName, address, 
-      subtotal, tax, discount, serviceCharge, grandTotal, effectivePaymentMethod, orderStatus, store,
+      orderId, dateStr, timeStr, customerId, customerName, orderType, tableName, address, 
+      subtotal, cleanTax, cleanDiscount, cleanServiceCharge, grandTotal, effectivePaymentMethod, orderStatus, store,
       customerPhone || null, utr || null, screenshot || null, payStatus,
-      bankName || null, upiId || null, notes || null, splitCashAmount || 0, splitUpiAmount || 0,
+      bankName || null, upiId || null, notes || null, Number(splitCashAmount) || 0, Number(splitUpiAmount) || 0,
       req.body.tokenNumber !== undefined ? parseInt(req.body.tokenNumber) : 0,
       settlementId
     );
 
-    // Insert P&L transaction only once order is Completed/Settled
     if (orderStatus === 'Completed') {
       db.prepare(`
         INSERT OR IGNORE INTO transactions (id, branch_id, type, category, amount, date)
         VALUES (?, ?, 'income', ?, ?, ?)
-      `).run(`order-${id}`, store, orderType || 'Dine In', grandTotal, dateStr);
+      `).run(`order-${orderId}`, store, orderType || 'Dine In', grandTotal, dateStr);
     }
 
     if (isUpiPayment) {
@@ -5621,25 +6111,24 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
         INSERT INTO notifications (id, title, message, timestamp, role, store)
         VALUES (?, ?, ?, ?, ?, ?)
       `).run(
-        `notif-bt-${id}-${Date.now()}`,
+        `notif-bt-${orderId}-${Date.now()}`,
         `New UPI / QR Verification Request`,
-        `Order ${id} is pending verification. UTR: ${utr || 'N/A'}. Amount: ₹${grandTotal.toFixed(2)}. Customer: ${customerName}`,
+        `Order ${orderId} is pending verification. UTR: ${utr || 'N/A'}. Amount: ₹${grandTotal.toFixed(2)}. Customer: ${customerName}`,
         new Date().toISOString(),
         'owner',
         store
       );
     }
 
-    // Insert order items
     const insertOrderItem = db.prepare(`
       INSERT INTO pos_order_items (id, orderId, productId, productName, quantity, price, modifiers, instructions)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
     
-    items.forEach((item, idx) => {
+    verifiedItems.forEach((item, idx) => {
       insertOrderItem.run(
-        `${id}-item-${idx}`,
-        id,
+        `${orderId}-item-${idx}`,
+        orderId,
         item.productId,
         item.productName,
         item.quantity,
@@ -5649,12 +6138,10 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
       );
     });
 
-    // Auto-sync into product_sales ledger only when Completed/Settled
     if (orderStatus === 'Completed') {
-      syncOrderItemsToProductSales(store, dateStr, items);
+      syncOrderItemsToProductSales(store, dateStr, verifiedItems);
     }
 
-    // Create Kitchen Order (KOT) with 24-hour daily resetting sequence (KOT-01, KOT-02...)
     let todayKotCount = 0;
     try {
       const kotCountRow = db.prepare(`
@@ -5675,11 +6162,11 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(
       kotId,
-      id,
+      orderId,
       kotNumber,
       'Pending',
       store,
-      JSON.stringify(items.map(item => ({
+      JSON.stringify(verifiedItems.map(item => ({
         productId: item.productId,
         productName: item.productName,
         quantity: item.quantity,
@@ -5688,7 +6175,6 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
       })))
     );
 
-    // Audit Log
     db.prepare(`
       INSERT INTO pos_audit_logs (id, timestamp, action, userId, userName, details, store)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -5698,37 +6184,37 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
       'CREATE_ORDER',
       req.user.id || 'system',
       req.user.name || 'POS System',
-      `Order ${id} created. Grand Total: ₹${grandTotal}`,
+      `Order ${orderId} created. Grand Total: ₹${grandTotal}`,
       store
     );
 
-      // If Dine In, mark table status as Occupied
-      if (orderType === 'Dine In' && tableName) {
-        db.prepare("UPDATE pos_tables SET status = 'Occupied' WHERE lower(name) = lower(?) AND store = ?").run(tableName, store);
-      }
+    if (orderType === 'Dine In' && tableName) {
+      db.prepare("UPDATE pos_tables SET status = 'Occupied' WHERE lower(name) = lower(?) AND store = ?").run(tableName, store);
+    }
 
     if (io) {
       io.emit('order_placed', {
-        id,
+        id: orderId,
         kotNumber,
         store,
         grandTotal,
-        itemsCount: items.length
+        itemsCount: verifiedItems.length
       });
       io.emit('table_update', { store });
     }
 
     if (orderStatus === 'Completed') {
-      processPosOrderInventoryConsumption(id, store, io);
+      processPosOrderInventoryConsumption(orderId, store, io);
     }
 
     res.json({
       success: true,
       message: 'Order created successfully',
       order: {
-        id,
+        id: orderId,
         date: dateStr,
         time: timeStr,
+        subtotal,
         grandTotal,
         kotNumber,
         store,
@@ -5737,18 +6223,20 @@ app.post('/api/pos/orders', authenticateToken, (req, res) => {
     });
 
     if (orderStatus === 'Completed' && !isUpiPayment) {
-      sendBackgroundNotification(id);
+      sendBackgroundNotification(orderId);
     }
   } catch (err) {
     console.error('Failed to save POS order:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to create POS order.' });
   }
 });
 
 app.get('/api/inventory/:id/ledger', authenticateToken, (req, res) => {
   const { id } = req.params;
-  const { store } = req.query;
-  const targetStore = req.user.role === 'owner' ? (store || req.user.store) : req.user.store;
+  const { store } = req.query || {};
+  const auth = requirePerm(req, res, PERMISSIONS.INVENTORY_READ, store || null);
+  if (!auth) return;
+  const targetStore = auth.store === 'All' ? (store || 'ADIT CAMPUS') : auth.store;
   
   try {
     const ledger = db.prepare('SELECT * FROM inventory_ledger WHERE itemId = ? AND storeId = ? ORDER BY timestamp DESC').all(id, targetStore);
@@ -5759,87 +6247,96 @@ app.get('/api/inventory/:id/ledger', authenticateToken, (req, res) => {
   }
 });
 
-app.delete('/api/pos/orders/:id', authenticateToken, (req, res) => {
+app.delete('/api/pos/orders/:id', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
     const order = db.prepare('SELECT * FROM pos_orders WHERE id = ?').get(id);
-    if (order) {
-      const todayStr = order.date || new Date().toISOString().split('T')[0];
-      const auditId = 'audit-' + Date.now() + '-' + Math.floor(Math.random() * 10000);
-      const orderItems = db.prepare('SELECT * FROM pos_order_items WHERE orderId = ?').all(id);
-      const deletedByName = (req.user && req.user.name) || 'Manager';
-      const deletedById = (req.user && req.user.id) || 'admin';
-      
-      const auditDetails = {
-        orderId: id,
-        tokenNumber: order.tokenNumber || 0,
-        grandTotal: order.grandTotal || 0,
-        subtotal: order.subtotal || 0,
-        paymentMethod: order.paymentMethod || 'Cash',
-        splitCashAmount: order.splitCashAmount || 0,
-        splitUpiAmount: order.splitUpiAmount || 0,
-        date: todayStr,
-        time: order.time || '',
-        store: order.store || 'ADIT CAMPUS',
-        orderType: order.orderType || 'Dine In',
-        tableName: order.tableName || '',
-        customerName: order.customerName || 'Walk-in Guest',
-        deletedBy: deletedByName,
-        items: (orderItems || []).map(i => ({
-          productId: i.productId,
-          productName: i.productName || i.name || 'Item',
-          quantity: i.quantity || i.qty || 1,
-          price: i.price || 0,
-          modifiers: typeof i.modifiers === 'string' ? JSON.parse(i.modifiers || '[]') : (i.modifiers || [])
-        }))
-      };
+    if (!order) {
+      return res.status(404).json({ error: 'Order not found.' });
+    }
+    const auth = requirePerm(req, res, PERMISSIONS.ORDER_VOID_DELETE, order.store || 'ADIT CAMPUS');
+    if (!auth) return;
 
-      db.prepare(`
-        INSERT INTO pos_audit_logs (id, timestamp, action, userId, userName, details, store)
-        VALUES (?, ?, 'ORDER_DELETED', ?, ?, ?, ?)
-      `).run(
-        auditId,
-        new Date().toISOString(),
-        deletedById,
-        deletedByName,
-        JSON.stringify(auditDetails),
-        order.store || 'ADIT CAMPUS'
-      );
-      // Mark as Deleted to track deleted count while removing from active sales
-      db.prepare("UPDATE pos_orders SET status = 'Deleted' WHERE id = ?").run(id);
+    const todayStr = order.date || new Date().toISOString().split('T')[0];
+    const auditId = 'audit-' + Date.now() + '-' + Math.floor(Math.random() * 10000);
+    const orderItems = db.prepare('SELECT * FROM pos_order_items WHERE orderId = ?').all(id);
+    const deletedByName = (req.user && req.user.name) || 'Manager';
+    const deletedById = (req.user && req.user.id) || 'admin';
+    
+    const auditDetails = {
+      orderId: id,
+      tokenNumber: order.tokenNumber || 0,
+      grandTotal: order.grandTotal || 0,
+      subtotal: order.subtotal || 0,
+      paymentMethod: order.paymentMethod || 'Cash',
+      splitCashAmount: order.splitCashAmount || 0,
+      splitUpiAmount: order.splitUpiAmount || 0,
+      date: todayStr,
+      time: order.time || '',
+      store: order.store || 'ADIT CAMPUS',
+      orderType: order.orderType || 'Dine In',
+      tableName: order.tableName || '',
+      customerName: order.customerName || 'Walk-in Guest',
+      deletedBy: deletedByName,
+      items: (orderItems || []).map(i => ({
+        productId: i.productId,
+        productName: i.productName || i.name || 'Item',
+        quantity: i.quantity || i.qty || 1,
+        price: i.price || 0,
+        modifiers: typeof i.modifiers === 'string' ? JSON.parse(i.modifiers || '[]') : (i.modifiers || [])
+      }))
+    };
 
-      // Release table if no remaining Active (unsettled) orders remain for this table
-      if (order.tableName) {
-        const ordStore = order.store || 'ADIT CAMPUS';
-        const rem = db.prepare(
-          "SELECT COUNT(*) as cnt FROM pos_orders WHERE lower(tableName) = lower(?) AND store = ? AND status = 'Active'"
-        ).get(order.tableName, ordStore);
-        if (!rem || rem.cnt === 0) {
-          db.prepare("UPDATE pos_tables SET status = 'Available' WHERE lower(name) = lower(?) AND store = ?").run(order.tableName, ordStore);
-          if (io) io.emit('table_update', { store: ordStore });
-        }
-      }
+    db.prepare(`
+      INSERT INTO pos_audit_logs (id, timestamp, action, userId, userName, details, store)
+      VALUES (?, ?, 'ORDER_DELETED', ?, ?, ?, ?)
+    `).run(
+      auditId,
+      new Date().toISOString(),
+      deletedById,
+      deletedByName,
+      JSON.stringify(auditDetails),
+      order.store || 'ADIT CAMPUS'
+    );
+    db.prepare("UPDATE pos_orders SET status = 'Deleted' WHERE id = ?").run(id);
 
-      // Subtract items from product_sales only if order was Completed/Settled
-      if (order.status !== 'Active') {
-        try {
-          const orderItems = db.prepare('SELECT * FROM pos_order_items WHERE orderId = ?').all(id);
-          orderItems.forEach(item => {
-            const safeName = (item.productName || 'item').replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
-            const psId = `ps-${order.store || 'ADIT CAMPUS'}-${order.date}-${safeName}`;
-            db.prepare(`
-              UPDATE product_sales
-              SET qty = MAX(0, qty - ?), revenue = MAX(0, revenue - ?)
-              WHERE id = ?
-            `).run(item.quantity || 1, (item.price || 0) * (item.quantity || 1), psId);
-          });
-        } catch (err) {
-          console.warn('Error adjusting product_sales on order delete:', err.message);
-        }
+    if (order.tableName) {
+      const ordStore = order.store || 'ADIT CAMPUS';
+      const rem = db.prepare(
+        "SELECT COUNT(*) as cnt FROM pos_orders WHERE lower(tableName) = lower(?) AND store = ? AND status = 'Active'"
+      ).get(order.tableName, ordStore);
+      if (!rem || rem.cnt === 0) {
+        db.prepare("UPDATE pos_tables SET status = 'Available' WHERE lower(name) = lower(?) AND store = ?").run(order.tableName, ordStore);
+        if (io) io.emit('table_update', { store: ordStore });
       }
     }
-    // Delete from transactions (income) - handle both order- and pos- and raw ID
+
+    if (order.status !== 'Active') {
+      try {
+        orderItems.forEach(item => {
+          const safeName = (item.productName || 'item').replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
+          const psId = `ps-${order.store || 'ADIT CAMPUS'}-${order.date}-${safeName}`;
+          db.prepare(`
+            UPDATE product_sales
+            SET qty = MAX(0, qty - ?), revenue = MAX(0, revenue - ?)
+            WHERE id = ?
+          `).run(item.quantity || 1, (item.price || 0) * (item.quantity || 1), psId);
+        });
+      } catch (err) {
+        console.warn('Error adjusting product_sales on order delete:', err.message);
+      }
+    }
     db.prepare('DELETE FROM transactions WHERE id = ? OR id = ? OR id = ?').run('order-' + id, 'pos-' + id, id);
+    await appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      user: req.user,
+      action: 'ORDER_DELETED',
+      resourceType: 'pos_orders',
+      resourceId: id,
+      result: 'ALLOW',
+      details: { store: order.store, grandTotal: order.grandTotal },
+      ip: resolveClientIp(req)
+    });
     if (io) {
       io.emit('pl_update');
       io.emit('live_sales_update');
@@ -5847,35 +6344,36 @@ app.delete('/api/pos/orders/:id', authenticateToken, (req, res) => {
     res.json({ success: true, orderId: id });
   } catch (err) {
     console.error('Error deleting POS order:', err);
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Failed to delete order.' });
   }
 });
 
-app.post('/api/pos/orders/:id/refund', authenticateToken, (req, res) => {
+app.post('/api/pos/orders/:id/refund', authenticateToken, async (req, res) => {
   const { id } = req.params;
-  const { store } = req.body;
   try {
+    const orderDetails = db.prepare('SELECT store, grandTotal, date, orderType, tableName FROM pos_orders WHERE id = ?').get(id);
+    if (!orderDetails) {
+      return res.status(404).json({ error: 'Order not found.' });
+    }
+    const auth = requirePerm(req, res, PERMISSIONS.ORDER_REFUND, orderDetails.store);
+    if (!auth) return;
+    const store = orderDetails.store;
+
     db.prepare("UPDATE pos_orders SET status = 'Refunded' WHERE id = ?").run(id);
 
-    // Fetch order details for transactional P&L return log
-    const orderDetails = db.prepare('SELECT store, grandTotal, date FROM pos_orders WHERE id = ?').get(id);
-    if (orderDetails) {
-      const retId = 'ret-' + Date.now().toString().slice(-6);
-      const todayStr = new Date().toISOString().split('T')[0];
+    const retId = 'ret-' + Date.now().toString().slice(-6);
+    const todayStr = new Date().toISOString().split('T')[0];
 
-      db.prepare(`
-        INSERT INTO sales_returns (id, order_ref, items, reason, refund_amount, refunded_by, status, date, store)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(retId, id, 'Full Order Refund', 'Customer Refund', parseFloat(orderDetails.grandTotal), req.user.name || 'System', 'Completed', orderDetails.date || todayStr, orderDetails.store);
+    db.prepare(`
+      INSERT INTO sales_returns (id, order_ref, items, reason, refund_amount, refunded_by, status, date, store)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(retId, id, 'Full Order Refund', 'Customer Refund', parseFloat(orderDetails.grandTotal), req.user.name || 'System', 'Completed', orderDetails.date || todayStr, store);
 
-      // Write to transactions
-      db.prepare(`
-        INSERT INTO transactions (id, branch_id, type, category, amount, date)
-        VALUES (?, ?, 'expense', 'Sales Return', ?, ?)
-      `).run(`ret-${retId}`, orderDetails.store, parseFloat(orderDetails.grandTotal), orderDetails.date || todayStr);
-    }
+    db.prepare(`
+      INSERT INTO transactions (id, branch_id, type, category, amount, date)
+      VALUES (?, ?, 'expense', 'Sales Return', ?, ?)
+    `).run(`ret-${retId}`, store, parseFloat(orderDetails.grandTotal), orderDetails.date || todayStr);
     
-    // Log audit log
     db.prepare(`
       INSERT INTO pos_audit_logs (id, timestamp, action, userId, userName, details, store)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -5888,41 +6386,67 @@ app.post('/api/pos/orders/:id/refund', authenticateToken, (req, res) => {
       `Order ${id} refunded`,
       store
     );
+    await appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      user: req.user,
+      action: 'ORDER_REFUND',
+      resourceType: 'pos_orders',
+      resourceId: id,
+      result: 'ALLOW',
+      details: { store, amount: orderDetails.grandTotal },
+      ip: resolveClientIp(req)
+    });
 
-    // Release table
-    const order = db.prepare('SELECT orderType, tableName FROM pos_orders WHERE id = ?').get(id);
-    if (order && order.orderType === 'Dine In' && order.tableName) {
-      db.prepare("UPDATE pos_tables SET status = 'Available' WHERE name = ? AND store = ?").run(order.tableName, store);
-      const io = req.app.get('io');
+    if (orderDetails.orderType === 'Dine In' && orderDetails.tableName) {
+      db.prepare("UPDATE pos_tables SET status = 'Available' WHERE name = ? AND store = ?").run(orderDetails.tableName, store);
       if (io) io.emit('table_update', { store });
     }
 
     if (io) io.emit('pl_update');
     res.json({ success: true, message: `Order ${id} marked as refunded` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error refunding order:', err);
+    res.status(500).json({ error: 'Failed to refund order.' });
   }
 });
 
 // API: Save Return (linked to Sales Returns module)
-app.post('/api/pos/returns', authenticateToken, (req, res) => {
-  const { id, date, orderRef, items, reason, refundAmount, refundedBy, status, store } = req.body;
+app.post('/api/pos/returns', authenticateToken, async (req, res) => {
+  const { id, date, orderRef, items, reason, refundAmount, refundedBy, status, store: bodyStore } = req.body || {};
+  const auth = requirePerm(req, res, PERMISSIONS.ORDER_REFUND, bodyStore || null);
+  if (!auth) return;
+  const store = auth.store === 'All' ? (bodyStore || 'ADIT CAMPUS') : auth.store;
+  const amountNum = parseFloat(refundAmount);
+  if (!Number.isFinite(amountNum) || amountNum < 0) {
+    return res.status(400).json({ error: 'Invalid refundAmount.' });
+  }
   try {
     db.prepare(`
       INSERT INTO sales_returns (id, order_ref, items, reason, refund_amount, refunded_by, status, date, store)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, orderRef, items, reason, parseFloat(refundAmount), refundedBy, status, date, store);
+    `).run(id, orderRef, items, reason, amountNum, req.user.name || refundedBy || 'Staff', status || 'Completed', date, store);
 
-    // Write to transactions
     db.prepare(`
       INSERT INTO transactions (id, branch_id, type, category, amount, date)
       VALUES (?, ?, 'expense', 'Sales Return', ?, ?)
-    `).run(`ret-${id}`, store, parseFloat(refundAmount), date);
+    `).run(`ret-${id}`, store, amountNum, date);
+
+    await appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      user: req.user,
+      action: 'POS_RETURN_CREATED',
+      resourceType: 'sales_returns',
+      resourceId: id,
+      result: 'ALLOW',
+      details: { store, orderRef, amount: amountNum },
+      ip: resolveClientIp(req)
+    });
 
     if (io) io.emit('pl_update');
     res.json({ success: true, message: `Return ${id} synced successfully` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('Error recording return:', err);
+    res.status(500).json({ error: 'Failed to sync sales return.' });
   }
 });
 
@@ -5931,21 +6455,19 @@ async function sendBackgroundNotification(orderId) {
     const order = db.prepare('SELECT * FROM pos_orders WHERE id = ?').get(orderId);
     if (!order) return;
 
-    const message = `BADI KATORI: Order ${order.id} is confirmed & paid. Total: Rs ${parseFloat(order.grandTotal).toFixed(2)}. Mode: ${order.paymentMethod}. Customer: ${order.customerName || 'Guest'}.`;
+    const message = `CHINESE WALA: Order ${order.id} is confirmed & paid. Total: Rs ${parseFloat(order.grandTotal).toFixed(2)}. Mode: ${order.paymentMethod}. Customer: ${order.customerName || 'Guest'}.`;
     const targetPhone = "9978673137";
     const apiKey = process.env.FAST2SMS_API_KEY;
 
     if (!apiKey) {
-      console.log(`[Background SMS Simulation] Target: ${targetPhone} | Msg: ${message}`);
       return;
     }
 
     const url = `https://www.fast2sms.com/dev/bulkV2?authorization=${encodeURIComponent(apiKey)}&route=q&message=${encodeURIComponent(message)}&flash=0&numbers=${targetPhone}`;
     const response = await fetch(url);
-    const result = await response.json();
-    console.log(`[Background SMS Response] Order: ${orderId}`, result);
+    await response.json();
   } catch (err) {
-    console.error('Error sending background SMS:', err);
+    console.error('Error sending background SMS:', err && err.message ? err.message : err);
   }
 }
 
@@ -5957,21 +6479,34 @@ if (require.main === module) {
   const server = http.createServer(app);
   _ioServer = new Server(server, {
     cors: {
-      origin: "*",
+      origin: (origin, callback) => {
+        if (isOriginAllowed(origin)) return callback(null, true);
+        return callback(new Error('CORS origin not allowed'));
+      },
+      credentials: true,
       methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
     }
   });
 
-  _ioServer.use((socket, next) => {
-    const token = socket.handshake.auth.token;
-    if (!token) {
-      return next(new Error('Authentication error: Token required'));
-    }
-    jwt.verify(token, JWT_SECRET, (err, decoded) => {
-      if (err) return next(new Error('Authentication error: Invalid token'));
-      socket.user = decoded;
+  _ioServer.use(async (socket, next) => {
+    try {
+      const token = socket.handshake.auth && socket.handshake.auth.token ? String(socket.handshake.auth.token).trim() : '';
+      const rawAuth = (socket.handshake.headers && socket.handshake.headers.authorization) || (token ? `Bearer ${token}` : '');
+      const fakeReq = {
+        headers: {
+          authorization: rawAuth,
+          cookie: (socket.handshake.headers && socket.handshake.headers.cookie) || ''
+        }
+      };
+      const authRes = await authenticateHttpRequest({ req: fakeReq, dbAdapter: sqliteDbAdapter, cfEnv: process.env });
+      if (!authRes.ok || !authRes.user) {
+        return next(new Error(authRes.error || 'Authentication error: Invalid token'));
+      }
+      socket.user = authRes.user;
       next();
-    });
+    } catch (err) {
+      return next(new Error('Authentication error: Session verification failed'));
+    }
   });
 
   _ioServer.on('connection', (socket) => {

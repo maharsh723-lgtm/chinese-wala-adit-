@@ -16,18 +16,38 @@ dist-ssr/
 build/
 out/
 
-# Environment and Config files
+# Environment and Secret Files
 env/
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-.env*.local
+.env.*
+*.env
+.dev.vars
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*credentials*.json
+deploy_vps.cjs
+tunnel_url.txt
 
-# Databases
+# Databases and Backups (never track runtime DBs or dumps)
 *.db
+*.db-shm
+*.db-wal
+*.db.backup*
 *.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sql.bak
+backups/
+vps_backups/
+docs_and_backups/
+
+# Local Ad-Hoc Scratch & Legacy Test Scripts
+scratch/
+test_login.cjs
+test_login2.cjs
 
 # IDEs, Editors, and OS files
 .idea/
@@ -57,4 +77,3 @@ temp/
 tmp/
 .open-next/
 .wrangler/
-.dev.vars

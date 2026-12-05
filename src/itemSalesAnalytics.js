@@ -695,20 +695,27 @@ function _initThisModule() {
     window.refreshItemSalesAnalytics = () => loadData(false);
 
     // Load initially only if authenticated
-    if (localStorage.getItem("bk_jwt_token")) {
+    if (window._cwAuthenticated) {
         loadData(false);
     }
 
-    // Sockets / Live integration: Listen for checkout completed
-    if (typeof io !== "undefined" && /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname || "")) {
-        const socket = window._cwSharedSocket || (window._cwSharedSocket = io(API_BASE || window.location.origin, { transports: ['websocket', 'polling'] }));
+    // Sockets / Live integration: Listen for checkout completed via authenticated Socket.IO
+    function bindItemSalesSocket() {
+        const socket = window._cwSharedSocket;
+        if (!socket || socket._cwItemSalesBound) return;
+        socket._cwItemSalesBound = true;
         socket.on("order_placed", () => {
-            console.log("Real-time checkout detected, updating Item Sales Analytics...");
-            if (localStorage.getItem("bk_jwt_token")) {
+            if (window._cwAuthenticated) {
                 loadData();
             }
         });
     }
+    if (window._cwAuthenticated && window._cwSharedSocket) {
+        bindItemSalesSocket();
+    }
+    window.addEventListener("cw_authenticated", () => {
+        bindItemSalesSocket();
+    });
 }
 if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') {
