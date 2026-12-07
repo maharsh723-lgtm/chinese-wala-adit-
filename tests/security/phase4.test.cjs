@@ -9,6 +9,7 @@ const { DatabaseSync } = require('node:sqlite');
 
 const ROOT = path.resolve(__dirname, '../..');
 const MIGRATION_PATH = path.join(ROOT, 'd1', 'migrations', '0001_security_foundation.sql');
+const MIGRATION_0002_PATH = path.join(ROOT, 'd1', 'migrations', '0002_phase5_hardening.sql');
 const D1_BACKUP_PATH = 'C:\\Users\\mahar\\.gemini\\antigravity\\brain\\e13f3845-0263-4bdc-b6e7-f32dd0447557\\backups\\d1_pre_phase2_20261205.sql';
 const SQLITE_BACKUP_PATH = 'C:\\Users\\mahar\\.gemini\\antigravity\\brain\\e13f3845-0263-4bdc-b6e7-f32dd0447557\\backups\\sqlite_pre_phase2_20261205.db';
 const REAL_SQLITE_PATH = path.join(ROOT, 'database.db');
@@ -171,6 +172,7 @@ async function run() {
   const { escapeHtml, sanitizeSpreadsheetCell } = await import(pathToFileURL(path.join(ROOT, 'lib', 'security', 'containment.js')).href);
   const { hashPasswordPbkdf2 } = await import(pathToFileURL(path.join(ROOT, 'lib', 'security', 'cryptoWeb.js')).href);
   const { handleCloudflareApiRequest } = await import(pathToFileURL(path.join(ROOT, 'lib', 'cfD1Api.js')).href);
+  const totpMod = await import(pathToFileURL(path.join(ROOT, 'lib', 'security', 'totp.js')).href);
 
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -181,6 +183,7 @@ async function run() {
   const memD1 = new DatabaseSync(':memory:');
   memD1.exec(fs.readFileSync(D1_BACKUP_PATH, 'utf8'));
   memD1.exec(fs.readFileSync(MIGRATION_PATH, 'utf8'));
+  try { memD1.exec(fs.readFileSync(MIGRATION_0002_PATH, 'utf8')); } catch {}
   try { memD1.exec('ALTER TABLE employees ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1'); } catch {}
 
   const seedUsers = [
@@ -217,29 +220,56 @@ async function run() {
   const cfEnv = { DB: createD1Adapter(memD1), JWT_SECRET: testJwtSecret, TOTP_ENCRYPTION_KEY: testTotpKey };
 
   try {
-    // Log in Owner & Cashier on both Express and Cloudflare D1
-    const exOwnerLogin = await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id: 'P4_OWNER', password: testPwOwner } });
+    // Log in Owner & Cashier on both Express and Cloudflare D1 (completing mandatory Owner TOTP MFA)
+    const exOwnerInit = await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id: 'P4_OWNER', password: testPwOwner } });
+    assert.strictEqual(exOwnerInit.status, 200);
+    let exOwnerToken = exOwnerInit.json.token;
+    if (exOwnerInit.json.mfaEnrollmentRequired) {
+      const enr = await httpReq(baseUrl, '/api/auth/mfa/enroll', { method: 'POST', headers: { Authorization: `Bearer ${exOwnerToken}` } });
+      assert.strictEqual(enr.status, 200);
+      const ver = await httpReq(baseUrl, '/api/auth/mfa/verify', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${exOwnerToken}` },
+        body: { code: await totpMod.generateTotpCode(enr.json.secretBase32) }
+      });
+      assert.strictEqual(ver.status, 200);
+      exOwnerToken = ver.json.token;
+    }
+
     const exCashLogin = await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id: 'P4_CASHIER', password: testPwCashier } });
-    assert.strictEqual(exOwnerLogin.status, 200);
     assert.strictEqual(exCashLogin.status, 200);
-    const exOwnerToken = exOwnerLogin.json.token;
     const exCashToken = exCashLogin.json.token;
     const exCashCookie = cookiePairHeader(exCashLogin.setCookies);
     const exCashCsrf = extractCookieValue(exCashLogin.setCookies, 'cw_csrf');
 
-    const cfOwnerLogin = await invokeCf(handleCloudflareApiRequest, cfEnv, {
+    const cfOwnerInit = await invokeCf(handleCloudflareApiRequest, cfEnv, {
       method: 'POST', url: '/api/auth/login',
       headers: { 'cf-connecting-ip': '198.51.100.10' },
       body: { id: 'P4_OWNER', password: testPwOwner }
     });
+    assert.strictEqual(cfOwnerInit.status, 200);
+    let cfOwnerToken = cfOwnerInit.json.token;
+    if (cfOwnerInit.json.mfaEnrollmentRequired) {
+      const enr = await invokeCf(handleCloudflareApiRequest, cfEnv, {
+        method: 'POST', url: '/api/auth/mfa/enroll',
+        headers: { 'cf-connecting-ip': '198.51.100.10', authorization: `Bearer ${cfOwnerToken}` }
+      });
+      assert.strictEqual(enr.status, 200);
+      const ver = await invokeCf(handleCloudflareApiRequest, cfEnv, {
+        method: 'POST', url: '/api/auth/mfa/verify',
+        headers: { 'cf-connecting-ip': '198.51.100.10', authorization: `Bearer ${cfOwnerToken}` },
+        body: { code: await totpMod.generateTotpCode(enr.json.secretBase32) }
+      });
+      assert.strictEqual(ver.status, 200);
+      cfOwnerToken = ver.json.token;
+    }
+
     const cfCashLogin = await invokeCf(handleCloudflareApiRequest, cfEnv, {
       method: 'POST', url: '/api/auth/login',
       headers: { 'cf-connecting-ip': '198.51.100.11' },
       body: { id: 'P4_CASHIER', password: testPwCashier }
     });
-    assert.strictEqual(cfOwnerLogin.status, 200);
     assert.strictEqual(cfCashLogin.status, 200);
-    const cfOwnerToken = cfOwnerLogin.json.token;
     const cfCashToken = cfCashLogin.json.token;
     const cfCashCookies = Array.isArray(cfCashLogin.headers['set-cookie']) ? cfCashLogin.headers['set-cookie'] : [cfCashLogin.headers['set-cookie']];
     const cfCashCookie = cookiePairHeader(cfCashCookies);
@@ -340,13 +370,13 @@ async function run() {
       return 'D1 & Express both deduplicated retry (1 row inserted) and blocked mutated payload replay with 409 Conflict';
     });
 
-    // P4-03: Cloudflare D1 Order Price/Total Tampering Blocked
-    await record('P4-03', 'Server Price Authority', 'Cloudflare D1 overrides manipulated client item price, discount, tax, and grandTotal from DB catalog', async () => {
-      const res = await invokeCf(handleCloudflareApiRequest, cfEnv, {
+    // P4-03: Cloudflare D1 Order Price/Total Tampering Rejected / Authoritatively Recomputed
+    await record('P4-03', 'Server Price Authority', 'Cloudflare D1 rejects forged discounts/tax/serviceCharge and computes item prices strictly from DB catalog', async () => {
+      const forgedRes = await invokeCf(handleCloudflareApiRequest, cfEnv, {
         method: 'POST', url: '/api/pos/orders',
         headers: { 'cf-connecting-ip': '198.51.100.13', authorization: `Bearer ${cfCashToken}` },
         body: {
-          id: 'ord-tamper-cf',
+          id: 'ord-tamper-cf-forged',
           customerName: 'Price Tamperer',
           orderType: 'Takeaway',
           items: [{ productId: 'prod-p4-noodles', quantity: 2, price: 0.01 }],
@@ -359,18 +389,36 @@ async function run() {
           store: 'ADIT CAMPUS'
         }
       });
+      assert.ok([400, 403].includes(forgedRes.status), `Forged discount/tax must be rejected (got ${forgedRes.status})`);
+
+      const res = await invokeCf(handleCloudflareApiRequest, cfEnv, {
+        method: 'POST', url: '/api/pos/orders',
+        headers: { 'cf-connecting-ip': '198.51.100.13', authorization: `Bearer ${cfCashToken}` },
+        body: {
+          id: 'ord-tamper-cf',
+          customerName: 'Price Tamperer',
+          orderType: 'Takeaway',
+          items: [{ productId: 'prod-p4-noodles', quantity: 2, price: 0.01 }],
+          subtotal: 0.02,
+          discount: 0,
+          taxRate: 5,
+          serviceCharge: 0,
+          grandTotal: 0.01,
+          paymentMethod: 'Cash',
+          store: 'ADIT CAMPUS'
+        }
+      });
       assert.strictEqual(res.status, 200);
-      // Catalog price = 180 * 2 = 360; clamped discount = 360, max tax = 180, max service = 180 -> never trusts 0.01 or 999999
       assert.strictEqual(res.json.order.subtotal, 360, 'D1 subtotal must match catalog price * qty');
       const storedItem = memD1.prepare("SELECT price FROM pos_order_items WHERE orderId = 'ord-tamper-cf'").get();
       assert.strictEqual(storedItem.price, 180, 'Stored order item unit price must come from pos_products (180)');
       const storedOrder = memD1.prepare("SELECT subtotal, discount, tax, serviceCharge, grandTotal FROM pos_orders WHERE id = 'ord-tamper-cf'").get();
       assert.strictEqual(storedOrder.subtotal, 360);
-      assert.strictEqual(storedOrder.discount, 360);
-      assert.strictEqual(storedOrder.tax, 180);
-      assert.strictEqual(storedOrder.serviceCharge, 180);
-      assert.strictEqual(storedOrder.grandTotal, 360);
-      return 'Tampered unitPrice=0.01/subtotal=0.02/discount=50000 overridden cleanly: subtotal=360, unitPrice=180, grandTotal=360';
+      assert.strictEqual(storedOrder.discount, 0);
+      assert.strictEqual(storedOrder.tax, 18);
+      assert.strictEqual(storedOrder.serviceCharge, 0);
+      assert.strictEqual(storedOrder.grandTotal, 378);
+      return 'Forged discount=50000/tax=999999 rejected 403; tampered unitPrice=0.01/subtotal=0.02 overridden cleanly to catalog subtotal=360, tax=18, grandTotal=378';
     });
 
     // P4-04: PII Minimization Across /api/pos/customers & /api/state (Both Runtimes)

@@ -286,7 +286,7 @@ function _initThisModule() {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                    "Authorization": `Bearer ${(window._cwAccessToken || "")}`
                 },
                 body: JSON.stringify(newReturn)
             }).then(r => {

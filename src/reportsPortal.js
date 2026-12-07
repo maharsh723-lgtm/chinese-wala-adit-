@@ -113,7 +113,7 @@ function _initThisModule() {
                 }
             }
             const res = await fetch(`${API_BASE}/api/state`, {
-                headers: { 'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                headers: { 'Authorization': `Bearer ${(window._cwAccessToken || "")}` }
             });
             if (res.ok) {
                 erpState = await res.json();

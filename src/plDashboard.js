@@ -101,7 +101,7 @@ function _initThisModule() {
             const url = `${API_BASE}/api/pl/live-summary?dateFilter=${dateFilter}&startDate=${start}&endDate=${end}&branch=${branch}`;
             const res = await fetch(url, {
                 headers: {
-                    "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`,
+                    "Authorization": `Bearer ${(window._cwAccessToken || "")}`,
                     "X-User-Role": role
                 }
             });
@@ -468,7 +468,7 @@ function _initThisModule() {
             const url = `${API_BASE}/api/export/${format}?dateFilter=${period}&startDate=${start}&endDate=${end}&branch=${branch}`;
             const res = await fetch(url, {
                 headers: {
-                    "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`,
+                    "Authorization": `Bearer ${(window._cwAccessToken || "")}`,
                     "X-User-Role": localStorage.getItem("bk_user_role") || "owner"
                 }
             });

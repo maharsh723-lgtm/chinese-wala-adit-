@@ -22,24 +22,14 @@ function timingSafeHexOrStrEqual(a, b) {
 }
 
 /**
- * Generates an Argon2id PHC hash string (or PBKDF2-100k fallback if Argon2 unavailable).
+ * Generates a universal PBKDF2-SHA512 (100,000 iterations) hash compatible with
+ * both Node.js 24 and Cloudflare Workers WebCrypto (cross-runtime parity).
  * @param {string} password
  * @returns {string}
  */
 function hashPassword(password) {
   if (!password || typeof password !== 'string') {
     throw new Error('Cannot hash empty password');
-  }
-  if (typeof crypto.argon2Sync === 'function') {
-    const nonce = crypto.randomBytes(16);
-    const derived = crypto.argon2Sync('argon2id', {
-      message: password,
-      nonce,
-      ...ARGON2_OPTS
-    });
-    const saltB64 = nonce.toString('base64').replace(/=+$/, '');
-    const hashB64 = derived.toString('base64').replace(/=+$/, '');
-    return `$argon2id$v=19$m=${ARGON2_OPTS.memory},t=${ARGON2_OPTS.passes},p=${ARGON2_OPTS.parallelism}$${saltB64}$${hashB64}`;
   }
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
@@ -53,7 +43,7 @@ function verifyPasswordDetailed(password, storedPassword) {
   const str = storedPassword.trim();
   if (!str) return { valid: false, needsUpgrade: false };
 
-  // 1. Argon2id PHC format
+  // 1. Argon2id PHC format (supported on Node/Express & auto-migrated cleanly to universal PBKDF2-100k on verified login)
   if (str.startsWith('$argon2id$') && typeof crypto.argon2Sync === 'function') {
     const parts = str.split('$');
     // ["", "argon2id", "v=19", "m=...,t=...,p=...", "<salt>", "<hash>"]
@@ -77,7 +67,7 @@ function verifyPasswordDetailed(password, storedPassword) {
         passes
       });
       const valid = crypto.timingSafeEqual(derived, expected);
-      return { valid, needsUpgrade: false };
+      return { valid, needsUpgrade: valid };
     } catch {
       return { valid: false, needsUpgrade: false };
     }

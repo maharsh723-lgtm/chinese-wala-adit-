@@ -81,6 +81,7 @@ function initApp() {
     }
 
     function clearClientSessionAndShowLogin(message = "") {
+        window._cwPendingMfaToken = null;
         window._cwAccessToken = null;
         window._cwAuthenticated = false;
         window._cwAuthEpoch = (window._cwAuthEpoch || 0) + 1;
@@ -90,6 +91,16 @@ function initApp() {
         lastStateJson = "";
         currentUser = null;
         currentRole = null;
+        const mfaGroup = document.getElementById("login-mfa-group");
+        const mfaSetupPanel = document.getElementById("login-mfa-setup-panel");
+        const mfaSecretEl = document.getElementById("login-mfa-secret");
+        const mfaRecoveryEl = document.getElementById("login-mfa-recovery");
+        const submitBtn = document.getElementById("login-submit-btn");
+        if (mfaGroup) mfaGroup.style.display = "none";
+        if (mfaSetupPanel) mfaSetupPanel.style.display = "none";
+        if (mfaSecretEl) mfaSecretEl.textContent = "";
+        if (mfaRecoveryEl) mfaRecoveryEl.textContent = "";
+        if (submitBtn) submitBtn.textContent = "Sign In";
         try {
             localStorage.removeItem("bk_jwt_token");
             localStorage.removeItem("bk_token");
@@ -118,12 +129,32 @@ function initApp() {
         return false;
     }
 
-    // Wrap window.fetch cleanly to send HttpOnly session cookies, volatile access token, and handle single 401 refresh
+    function getCsrfCookieToken() {
+        if (typeof document === "undefined" || !document.cookie) return "";
+        const pairs = document.cookie.split(";");
+        for (const p of pairs) {
+            const idx = p.indexOf("=");
+            if (idx === -1) continue;
+            if (p.slice(0, idx).trim() === "cw_csrf") {
+                try { return decodeURIComponent(p.slice(idx + 1).trim()); } catch { return p.slice(idx + 1).trim(); }
+            }
+        }
+        return "";
+    }
+
+    // Wrap window.fetch cleanly to send HttpOnly session cookies, CSRF header, Idempotency-Key, volatile access token, and handle single 401 refresh
     if (!window._bk_originalFetch) window._bk_originalFetch = window.fetch.bind(window);
     const originalFetch = window._bk_originalFetch;
     window.fetch = async function (url, options = {}) {
         const isApiReq = isSameOrApiOriginUrl(url);
         const epochAtStart = window._cwAuthEpoch || 0;
+        const urlStr = String(url || "");
+        const reqMethod = String((options && options.method) || "GET").toUpperCase();
+        const needsIdempotency = isApiReq && (reqMethod === "POST" || reqMethod === "PUT")
+            && /\/api\/(pos\/orders(\/[^/]+\/refund)?|pos\/tables\/finalize|pos\/returns|pos\/requisitions)/.test(urlStr);
+        const generatedIdemKey = (needsIdempotency && typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+            ? crypto.randomUUID()
+            : null;
         const buildFetchOpts = () => {
             const opts = { ...(options || {}) };
             const headersObj = new Headers(opts.headers || {});
@@ -137,13 +168,19 @@ function initApp() {
                         headersObj.delete("Authorization");
                     }
                 }
+                if (!["GET", "HEAD", "OPTIONS"].includes(reqMethod) && !headersObj.has("X-CSRF-Token")) {
+                    const csrfVal = getCsrfCookieToken();
+                    if (csrfVal) headersObj.set("X-CSRF-Token", csrfVal);
+                }
+                if (generatedIdemKey && !headersObj.has("Idempotency-Key")) {
+                    headersObj.set("Idempotency-Key", generatedIdemKey);
+                }
             }
             opts.headers = headersObj;
             return opts;
         };
 
         let response = await originalFetch(url, buildFetchOpts());
-        const urlStr = String(url || "");
         const isAuthEndpoint = /\/api\/auth\/(login|refresh|logout|bootstrap)\b/.test(urlStr);
         if (response.status === 401 && isApiReq && !isAuthEndpoint) {
             if ((window._cwAuthEpoch || 0) !== epochAtStart && window._cwAuthenticated) {
@@ -169,11 +206,80 @@ function initApp() {
         const passwordInput = document.getElementById("login-password");
         const mfaGroup = document.getElementById("login-mfa-group");
         const mfaInput = document.getElementById("login-mfa-code");
+        const mfaSetupPanel = document.getElementById("login-mfa-setup-panel");
+        const mfaSecretEl = document.getElementById("login-mfa-secret");
+        const mfaRecoveryEl = document.getElementById("login-mfa-recovery");
         const errorMsg = document.getElementById("login-error-msg");
 
         const username = usernameInput ? usernameInput.value.trim() : "";
         const password = passwordInput ? passwordInput.value : "";
         const totpCode = (mfaInput && mfaGroup && mfaGroup.style.display !== "none") ? mfaInput.value.trim() : "";
+
+        // Step 2 of mandatory MFA enrollment flow: verify TOTP code using pending setup token
+        if (window._cwPendingMfaToken) {
+            if (!totpCode) {
+                if (errorMsg) errorMsg.textContent = "Enter the 6-digit code from your authenticator app to complete setup.";
+                if (mfaInput) mfaInput.focus();
+                return;
+            }
+            if (errorMsg) errorMsg.textContent = "";
+            if (loginSubmitBtn) {
+                loginSubmitBtn.textContent = "Verifying MFA...";
+                loginSubmitBtn.disabled = true;
+            }
+            try {
+                const csrfVal = getCsrfCookieToken();
+                const verRes = await originalFetch(`${API_BASE}/api/auth/mfa/verify`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "Authorization": `Bearer ${window._cwPendingMfaToken}`,
+                        ...(csrfVal ? { "X-CSRF-Token": csrfVal } : {})
+                    },
+                    body: JSON.stringify({ code: totpCode })
+                });
+                const verData = await verRes.json().catch(() => ({}));
+                if (!verRes.ok) {
+                    throw new Error((verData && verData.error) || "Invalid authenticator verification code.");
+                }
+                window._cwPendingMfaToken = null;
+                window._cwAccessToken = verData.token || null;
+                window._cwAuthenticated = true;
+                window._cwAuthEpoch = (window._cwAuthEpoch || 0) + 1;
+
+                if (passwordInput) passwordInput.value = "";
+                if (mfaInput) mfaInput.value = "";
+                if (mfaGroup) mfaGroup.style.display = "none";
+                if (mfaSetupPanel) mfaSetupPanel.style.display = "none";
+                if (mfaSecretEl) mfaSecretEl.textContent = "";
+                if (mfaRecoveryEl) mfaRecoveryEl.textContent = "";
+
+                const overlay = document.getElementById("login-overlay");
+                if (overlay) overlay.style.display = "none";
+
+                const meRes = await originalFetch(`${API_BASE}/api/auth/me`, {
+                    credentials: "include",
+                    headers: window._cwAccessToken ? { Authorization: `Bearer ${window._cwAccessToken}` } : {}
+                });
+                const meData = await meRes.json().catch(() => null);
+                const resolvedUser = (meData && meData.user) || { id: username, roleKey: "owner", store: "All" };
+                applyAuthenticatedUser(resolvedUser, resolveScreenIdFromLocation(), { historyMode: "replace" });
+                if (typeof window.initProcurementModule === "function") {
+                    window.initProcurementModule();
+                }
+                ensureSocketConnected();
+                syncStateFromServer(true);
+            } catch (err) {
+                if (errorMsg) errorMsg.textContent = err.message || "MFA verification failed.";
+            } finally {
+                if (loginSubmitBtn) {
+                    loginSubmitBtn.textContent = window._cwPendingMfaToken ? "Verify MFA & Sign In" : "Sign In";
+                    loginSubmitBtn.disabled = false;
+                }
+            }
+            return;
+        }
 
         if (!username || !password) {
             if (errorMsg) errorMsg.textContent = "Please enter both User ID and Password.";
@@ -207,6 +313,36 @@ function initApp() {
                 throw new Error((data && data.error) || "Invalid User ID or Password.");
             }
 
+            if (data && data.mfaEnrollmentRequired) {
+                window._cwPendingMfaToken = data.token || null;
+                const enrollRes = await originalFetch(`${API_BASE}/api/auth/mfa/enroll`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: {
+                        "Content-Type": "application/json",
+                        ...(data.token ? { "Authorization": `Bearer ${data.token}` } : {})
+                    }
+                });
+                const enrollData = await enrollRes.json().catch(() => ({}));
+                if (!enrollRes.ok) {
+                    window._cwPendingMfaToken = null;
+                    throw new Error((enrollData && enrollData.error) || "Failed to initialize authenticator setup.");
+                }
+                if (mfaGroup) mfaGroup.style.display = "block";
+                if (mfaSetupPanel) mfaSetupPanel.style.display = "block";
+                if (mfaSecretEl) mfaSecretEl.textContent = String(enrollData.secretBase32 || enrollData.secret || "");
+                if (mfaRecoveryEl) {
+                    mfaRecoveryEl.textContent = Array.isArray(enrollData.recoveryCodes) ? enrollData.recoveryCodes.join("  ") : "";
+                }
+                if (mfaInput) {
+                    mfaInput.value = "";
+                    mfaInput.focus();
+                }
+                if (errorMsg) errorMsg.textContent = "Mandatory 2FA setup required. Enter your 6-digit authenticator code.";
+                return;
+            }
+
+            window._cwPendingMfaToken = null;
             window._cwAccessToken = data.token || null;
             window._cwAuthenticated = true;
             window._cwAuthEpoch = (window._cwAuthEpoch || 0) + 1;
@@ -214,6 +350,7 @@ function initApp() {
             if (passwordInput) passwordInput.value = "";
             if (mfaInput) mfaInput.value = "";
             if (mfaGroup) mfaGroup.style.display = "none";
+            if (mfaSetupPanel) mfaSetupPanel.style.display = "none";
 
             const overlay = document.getElementById("login-overlay");
             if (overlay) overlay.style.display = "none";
@@ -228,7 +365,7 @@ function initApp() {
             if (errorMsg) errorMsg.textContent = err.message || "Login failed.";
         } finally {
             if (loginSubmitBtn) {
-                loginSubmitBtn.textContent = "Sign In";
+                loginSubmitBtn.textContent = window._cwPendingMfaToken ? "Verify MFA & Sign In" : "Sign In";
                 loginSubmitBtn.disabled = false;
             }
         }
@@ -4882,7 +5019,7 @@ function initApp() {
     window.deleteExpense = async function(id) {
         if (!confirm("Are you sure you want to delete this expense?")) return;
         try {
-            const token = localStorage.getItem("bk_jwt_token") || localStorage.getItem("bk_token") || "";
+            const token = (window._cwAccessToken || "");
             const res = await fetch(`${API_BASE}/api/expenses/${id}`, {
                 method: 'DELETE',
                 headers: { 'Authorization': `Bearer ${token}` }
@@ -4977,7 +5114,7 @@ function initApp() {
 
                 // Save to server
                 try {
-                    const token = localStorage.getItem("bk_jwt_token") || localStorage.getItem("bk_token") || "";
+                    const token = (window._cwAccessToken || "");
                     await fetch(`${API_BASE}/api/expenses`, {
                         method: 'POST',
                         headers: { 
@@ -5043,7 +5180,7 @@ function initApp() {
 
                 // Update on server
                 try {
-                    const token = localStorage.getItem("bk_jwt_token") || localStorage.getItem("bk_token") || "";
+                    const token = (window._cwAccessToken || "");
                     await fetch(`${API_BASE}/api/expenses/${id}`, {
                         method: 'PUT',
                         headers: {
@@ -6116,7 +6253,7 @@ function initApp() {
             for (const id of idsToDelete) {
                 const res = await fetch(`/api/pos/orders/${id}`, {
                     method: 'DELETE',
-                    headers: { 'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token")}` }
+                    headers: { 'Authorization': `Bearer ${(window._cwAccessToken || "")}` }
                 });
                 if (!res.ok) {
                     const errTxt = await res.text().catch(() => res.status);
@@ -8317,7 +8454,7 @@ function initApp() {
                     method: 'POST',
                     headers: { 
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                        'Authorization': `Bearer ${(window._cwAccessToken || "")}`
                     },
                     body: JSON.stringify({ store: targetStore })
                 });
@@ -8352,7 +8489,7 @@ function initApp() {
                     method: 'POST',
                     headers: { 
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                        'Authorization': `Bearer ${(window._cwAccessToken || "")}`
                     },
                     body: JSON.stringify({ store: targetStore })
                 });
@@ -8387,7 +8524,7 @@ function initApp() {
                     method: 'POST',
                     headers: { 
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                        'Authorization': `Bearer ${(window._cwAccessToken || "")}`
                     },
                     body: JSON.stringify({ store: targetStore })
                 });
@@ -8426,7 +8563,7 @@ function initApp() {
                     method: 'POST',
                     headers: { 
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                        'Authorization': `Bearer ${(window._cwAccessToken || "")}`
                     },
                     body: JSON.stringify({ store: targetStore })
                 });
@@ -8462,7 +8599,7 @@ function initApp() {
                     method: 'POST',
                     headers: { 
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                        'Authorization': `Bearer ${(window._cwAccessToken || "")}`
                     },
                     body: JSON.stringify({ store: targetStore })
                 });
@@ -8918,7 +9055,7 @@ function initApp() {
         const targetStore = currentRole === "owner" ? ownerInventoryStore : currentStore;
 
         try {
-            const token = localStorage.getItem("bk_jwt_token");
+            const token = (window._cwAccessToken || "");
             const res = await fetch(`${API_BASE}/api/inventory/batch-update`, {
                 method: 'POST',
                 headers: {
@@ -12457,7 +12594,7 @@ function initApp() {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                            'Authorization': `Bearer ${(window._cwAccessToken || "")}`
                         },
                         body: JSON.stringify({ name, phone })
                     });
@@ -12471,7 +12608,7 @@ function initApp() {
                             method: 'PUT',
                             headers: {
                                 'Content-Type': 'application/json',
-                                'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                                'Authorization': `Bearer ${(window._cwAccessToken || "")}`
                             },
                             body: JSON.stringify({
                                 preferences: {
@@ -12621,30 +12758,35 @@ function initApp() {
                 if (!nameInput || !priceInput) return;
 
                 const name = nameInput.value.trim();
-                const priceVal = priceInput.value.trim();
-
                 if (!name) {
                     showToast("Please enter an item name!");
                     return;
                 }
-                const price = parseFloat(priceVal);
-                if (isNaN(price) || price < 0) {
-                    showToast("Please enter a valid price!");
+
+                const matchedProd = (typeof posProducts !== "undefined" && Array.isArray(posProducts))
+                    ? posProducts.find(p => String(p.name || "").trim().toLowerCase() === name.toLowerCase())
+                    : null;
+                if (!matchedProd) {
+                    showToast("Custom uncatalogued pricing is disabled. Please select a valid menu catalog item.");
                     return;
                 }
 
-                const customId = `custom-${Date.now()}`;
-                posCart.push({
-                    productId: customId,
-                    productName: name,
-                    price: price,
-                    quantity: 1,
-                    modifiers: [],
-                    instructions: ''
-                });
+                const existingIdx = posCart.findIndex(c => c.productId === matchedProd.id && (!c.modifiers || c.modifiers.length === 0));
+                if (existingIdx >= 0) {
+                    posCart[existingIdx].quantity += 1;
+                } else {
+                    posCart.push({
+                        productId: matchedProd.id,
+                        productName: matchedProd.name,
+                        price: matchedProd.price,
+                        quantity: 1,
+                        modifiers: [],
+                        instructions: ''
+                    });
+                }
 
-                syncCartStateAndUI();
-                showToast(`Added custom item: ${name}`);
+                syncCartStateAndUI(matchedProd.id);
+                showToast(`Added catalog item: ${matchedProd.name}`);
 
                 nameInput.value = "";
                 priceInput.value = "";
@@ -12813,7 +12955,7 @@ function initApp() {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
-                            'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                            'Authorization': `Bearer ${(window._cwAccessToken || "")}`
                         },
                         body: JSON.stringify({ store: getPOSStore() })
                     });
@@ -13194,7 +13336,7 @@ function initApp() {
                 try {
                     await fetch(`${API_BASE}/api/pos/orders/${posEditingOrder.id}`, {
                         method: 'DELETE',
-                        headers: { 'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                        headers: { 'Authorization': `Bearer ${(window._cwAccessToken || "")}` }
                     });
                 } catch (e) {}
             }
@@ -13203,7 +13345,7 @@ function initApp() {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`,
+                    'Authorization': `Bearer ${(window._cwAccessToken || "")}`,
                     'x-store-name': getPOSStore(),
                     'x-user-role': 'sm'
                 },
@@ -13372,7 +13514,7 @@ function initApp() {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`,
+                    'Authorization': `Bearer ${(window._cwAccessToken || "")}`,
                     'x-store-name': storeName
                 },
                 body: JSON.stringify({ tableName, store: storeName })
@@ -13438,7 +13580,7 @@ function initApp() {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`,
+                    'Authorization': `Bearer ${(window._cwAccessToken || "")}`,
                     'x-store-name': storeName
                 },
                 body: JSON.stringify({
@@ -13797,7 +13939,7 @@ function initApp() {
                     try {
                         await fetch(`${API_BASE}/api/pos/orders/${posEditingOrder.id}`, {
                             method: 'DELETE',
-                            headers: { 'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                            headers: { 'Authorization': `Bearer ${(window._cwAccessToken || "")}` }
                         });
                     } catch(e) {}
                 }
@@ -13806,7 +13948,7 @@ function initApp() {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`,
+                        'Authorization': `Bearer ${(window._cwAccessToken || "")}`,
                         'x-store-name': getPOSStore(),
                         'x-user-role': 'sm'
                     },
@@ -14046,7 +14188,7 @@ function initApp() {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`,
+                        'Authorization': `Bearer ${(window._cwAccessToken || "")}`,
                         'x-store-name': getPOSStore(),
                         'x-user-role': 'sm'
                     },
@@ -14691,7 +14833,7 @@ function initApp() {
                     method: 'POST',
                     headers: { 
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token")}`
+                        'Authorization': `Bearer ${(window._cwAccessToken || "")}`
                     },
                     body: JSON.stringify({ platform, store: currentStore })
                 });
@@ -14742,7 +14884,7 @@ function initApp() {
                     method: 'PUT',
                     headers: {
                         'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token")}`,
+                        'Authorization': `Bearer ${(window._cwAccessToken || "")}`,
                         'x-store-name': currentStore
                     },
                     body: JSON.stringify({ status: newStatus })
@@ -15034,7 +15176,7 @@ function initApp() {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem("bk_jwt_token")}`,
+                    'Authorization': `Bearer ${(window._cwAccessToken || "")}`,
                     'x-store-name': currentStore
                 },
                 body: JSON.stringify({ status: newStatus })
@@ -15406,7 +15548,7 @@ function initApp() {
     }
 
     async function renderRequisitionsTab() {
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         try {
             const res = await fetch(`${API_BASE}/api/pos/requisitions`, {
                 headers: { 'Authorization': `Bearer ${token}` }
@@ -16001,7 +16143,7 @@ function initApp() {
             items: orderItems
         };
 
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         try {
             const res = await fetch(`${API_BASE}/api/pos/requisitions`, {
                 method: "POST",
@@ -16074,7 +16216,7 @@ function initApp() {
         if (!activeUPIPaymentPO) return;
 
         const transactionId = `TXN-${Date.now().toString().slice(-8).toUpperCase()}`;
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
 
         try {
             const res = await fetch(`${API_BASE}/api/pos/requisitions/${activeUPIPaymentPO}/pay`, {
@@ -16101,7 +16243,7 @@ function initApp() {
     }
 
     window.updatePOStatus = async function(poId, status, notes = "") {
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         try {
             const res = await fetch(`${API_BASE}/api/pos/requisitions/${poId}/status`, {
                 method: "POST",
@@ -16270,7 +16412,7 @@ function initApp() {
         btn.innerHTML = `<i data-lucide="refresh-cw" class="animate-spin" style="width:16px; height:16px;"></i> Scanning...`;
         lucide.createIcons();
 
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         try {
             const res = await fetch(`${API_BASE}/api/pos/requisitions/auto-check`, {
                 method: "POST",
@@ -16299,7 +16441,7 @@ function initApp() {
     }
 
     async function fetchRequisitions() {
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         try {
             const res = await fetch(`${API_BASE}/api/pos/requisitions`, {
                 headers: { 'Authorization': `Bearer ${token}` }
@@ -16314,7 +16456,7 @@ function initApp() {
 
     async function renderProcurementScreen() {
         const targetStore = currentStore === 'All' ? 'ADIT CAMPUS' : currentStore;
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         
         // Silently scan for low stock on dashboard load to trigger auto-replenishment workflow
         try {
@@ -16754,7 +16896,7 @@ function initApp() {
     async function processPOPayment() {
         if (!activeProcurementPO) return;
         const txnId = `TXN${Date.now().toString().slice(3)}`;
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         
         try {
             const res = await fetch(`${API_BASE}/api/pos/requisitions/${activeProcurementPO.id}/pay`, {
@@ -16783,7 +16925,7 @@ function initApp() {
     async function sendPOToSupplier() {
         if (!activeProcurementPO) return;
         
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         try {
             const res = await fetch(`${API_BASE}/api/pos/requisitions/${activeProcurementPO.id}/status`, {
                 method: "POST",
@@ -16815,7 +16957,7 @@ function initApp() {
         
         const confirmReceipt = confirm("Are you sure you have received the dispatched stock? This will increase your local branch inventory levels in the database.");
         if (confirmReceipt) {
-            const token = localStorage.getItem("bk_jwt_token") || "";
+            const token = (window._cwAccessToken || "");
             try {
                 const res = await fetch(`${API_BASE}/api/pos/requisitions/${activeProcurementPO.id}/status`, {
                     method: "POST",
@@ -16846,7 +16988,7 @@ function initApp() {
     async function simulateSupplierAction(action) {
         if (!activeProcurementPO) return;
         
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         try {
             const res = await fetch(`${API_BASE}/api/pos/requisitions/${activeProcurementPO.id}/supplier-action`, {
                 method: "POST",
@@ -18028,7 +18170,7 @@ function initApp() {
 
                     // Trigger backend SMS & Telegram alert to Group
                     try {
-                        const token = localStorage.getItem("bk_jwt_token");
+                        const token = (window._cwAccessToken || "");
                         const procItems = (currentPoState.items || []).map(i => ({
                             name: i.label || i.name,
                             qty: i.suggestedRestock || i.qty || 1,
@@ -18310,7 +18452,7 @@ function initApp() {
 window.fetchAndRenderPnL = async function() {
     try {
         const apiBase = (window.bk_state && window.bk_state.API_BASE) || '';
-        const token = localStorage.getItem("bk_jwt_token") || "";
+        const token = (window._cwAccessToken || "");
         const res = await fetch(`${apiBase}/api/pl/live-summary?branch=ADIT CAMPUS&dateFilter=month`, {
             headers: {
                 'Authorization': 'Bearer ' + token

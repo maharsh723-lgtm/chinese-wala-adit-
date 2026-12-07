@@ -5,6 +5,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { pathToFileURL } = require('url');
 const { DatabaseSync } = require('node:sqlite');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -178,10 +179,22 @@ async function run() {
     const badLoginOverlay = await cdp.eval(`getComputedStyle(document.getElementById('login-overlay')).display`);
     assert.strictEqual(badLoginOverlay, 'flex');
 
-    // 3. Valid login hides overlay, avoids localStorage JWT, and loads Billing products cleanly
+    // 3. Valid password triggers mandatory Owner MFA setup UI -> complete TOTP verification -> hides overlay and loads Billing cleanly
     await cdp.eval(`(() => {
       document.getElementById('login-username').value = 'TEST_UI_OWNER';
       document.getElementById('login-password').value = ${JSON.stringify(testUiPw)};
+      document.getElementById('login-submit-btn').click();
+    })()`);
+    await cdp.waitFor(() => {
+      const panel = document.getElementById('login-mfa-setup-panel');
+      const sec = document.getElementById('login-mfa-secret');
+      return Boolean(panel && getComputedStyle(panel).display !== 'none' && sec && sec.textContent && sec.textContent.trim().length >= 16);
+    });
+    const mfaSecretBase32 = await cdp.eval(`document.getElementById('login-mfa-secret').textContent.trim()`);
+    const totpMod = await import(pathToFileURL(path.join(ROOT, 'lib', 'security', 'totp.js')).href);
+    const uiTotpCode = await totpMod.generateTotpCode(mfaSecretBase32);
+    await cdp.eval(`(() => {
+      document.getElementById('login-mfa-code').value = ${JSON.stringify(uiTotpCode)};
       document.getElementById('login-submit-btn').click();
     })()`);
     await cdp.waitFor(() => getComputedStyle(document.getElementById('login-overlay')).display === 'none' && Boolean(window._cwAuthenticated));

@@ -27,11 +27,10 @@
 
     // Initialization hook
     window.initStaffTrainingModule = async function() {
-        const token = localStorage.getItem("bk_jwt_token");
-        if (!token) return;
+        if (typeof window !== 'undefined' && !window._cwAuthenticated && !window._cwAccessToken) return;
 
         // Toggle Admin Actions visibility
-        const role = localStorage.getItem("bk_user_role") || "employee";
+        const role = (window.bk_state && window.bk_state.currentRole) || localStorage.getItem("bk_user_role") || "employee";
         const adminActions = document.getElementById("trainingAdminActions");
         const tabBtnTrainees = document.getElementById("tabBtnTrainees");
 
@@ -120,13 +119,13 @@
         try {
             // Load Handbook metadata
             const hbRes = await fetch(`${API_BASE}/api/training/handbook`, {
-                headers: { "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                headers: { "Authorization": `Bearer ${(window._cwAccessToken || "")}` }
             });
             const hbData = await hbRes.json();
             
             // Load User Progress
             const progRes = await fetch(`${API_BASE}/api/training/handbook/progress`, {
-                headers: { "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                headers: { "Authorization": `Bearer ${(window._cwAccessToken || "")}` }
             });
             const progData = await progRes.json();
 
@@ -327,7 +326,7 @@
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                    "Authorization": `Bearer ${(window._cwAccessToken || "")}`
                 },
                 body: JSON.stringify({
                     pagesViewed: handbookProgress.pagesViewed,
@@ -463,7 +462,7 @@
             const response = await fetch(`${API_BASE}/api/training/handbook/upload`, {
                 method: "POST",
                 headers: {
-                    "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                    "Authorization": `Bearer ${(window._cwAccessToken || "")}`
                 },
                 body: formData
             });
@@ -505,12 +504,12 @@
     async function loadVideosData() {
         try {
             const videosRes = await fetch(`${API_BASE}/api/training/videos`, {
-                headers: { "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                headers: { "Authorization": `Bearer ${(window._cwAccessToken || "")}` }
             });
             const vData = await videosRes.json();
 
             const progressRes = await fetch(`${API_BASE}/api/training/videos/progress`, {
-                headers: { "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                headers: { "Authorization": `Bearer ${(window._cwAccessToken || "")}` }
             });
             const pData = await progressRes.json();
 
@@ -717,7 +716,7 @@
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                    "Authorization": `Bearer ${(window._cwAccessToken || "")}`
                 },
                 body: JSON.stringify({ videoId, watchPercent, timeWatchedSeconds: elapsedSeconds })
             });
@@ -777,7 +776,7 @@
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                    "Authorization": `Bearer ${(window._cwAccessToken || "")}`
                 },
                 body: JSON.stringify({
                     title, category, description, videoData: videoBase64, quizQuestions: parsedQuiz
@@ -806,7 +805,7 @@
         if (!activeVideoId) return;
         try {
             const res = await fetch(`${API_BASE}/api/training/quizzes/${activeVideoId}`, {
-                headers: { "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                headers: { "Authorization": `Bearer ${(window._cwAccessToken || "")}` }
             });
             const data = await res.json();
             
@@ -902,7 +901,7 @@
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
-                    "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}`
+                    "Authorization": `Bearer ${(window._cwAccessToken || "")}`
                 },
                 body: JSON.stringify({ answers })
             });
@@ -937,7 +936,7 @@
     async function loadCertificatesData() {
         try {
             const res = await fetch(`${API_BASE}/api/training/certificates`, {
-                headers: { "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                headers: { "Authorization": `Bearer ${(window._cwAccessToken || "")}` }
             });
             const data = await res.json();
             
@@ -1019,7 +1018,7 @@
 
         try {
             const res = await fetch(`${API_BASE}/api/training/admin/dashboard`, {
-                headers: { "Authorization": `Bearer ${localStorage.getItem("bk_jwt_token") || ''}` }
+                headers: { "Authorization": `Bearer ${(window._cwAccessToken || "")}` }
             });
             const data = await res.json();
             

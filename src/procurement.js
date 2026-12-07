@@ -1414,8 +1414,7 @@
     // Download PDF PO
     document.getElementById('btn-download-pdf-po').addEventListener('click', () => {
       const apiBase = (window.bk_state && window.bk_state.API_BASE) || '';
-      const token = localStorage.getItem("bk_jwt_token") || localStorage.getItem("bk_token") || "";
-      window.open(`${apiBase}/api/pos/requisitions/${po.id}/pdf?token=${encodeURIComponent(token)}`, '_blank');
+      window.open(`${apiBase}/api/pos/requisitions/${po.id}/pdf`, '_blank');
     });
 
     // WhatsApp Message Triggers

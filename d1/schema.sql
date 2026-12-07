@@ -178,7 +178,7 @@ CREATE TABLE IF NOT EXISTS pos_customers (
     name TEXT,
     phone TEXT,
     loyaltyPoints INTEGER DEFAULT 0
-  , email TEXT, dob TEXT, anniversary TEXT, customerSince TEXT, preferences TEXT, specialRequirements TEXT, notes TEXT);
+  , email TEXT, dob TEXT, anniversary TEXT, customerSince TEXT, preferences TEXT, specialRequirements TEXT, notes TEXT, store TEXT DEFAULT 'ADIT CAMPUS');
 
 CREATE TABLE IF NOT EXISTS pos_kitchen_orders (
     id TEXT PRIMARY KEY,
@@ -495,6 +495,24 @@ CREATE INDEX IF NOT EXISTS idx_product_sales_date_store ON product_sales (date, 
 CREATE INDEX IF NOT EXISTS idx_sales_returns_store_date ON sales_returns(store, date);
 
 CREATE INDEX IF NOT EXISTS idx_transactions_branch_date ON transactions(branch_id, date);
+CREATE INDEX IF NOT EXISTS idx_pos_customers_store ON pos_customers(store);
+
+CREATE TABLE IF NOT EXISTS webhook_replay_nonces (
+  nonce_hash TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  timestamp_sec INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_replay_nonces_expires ON webhook_replay_nonces(expires_at);
+
+CREATE TABLE IF NOT EXISTS api_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  window_start_ms INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TRIGGER IF NOT EXISTS after_delete_expense
   AFTER DELETE ON expenses
   BEGIN

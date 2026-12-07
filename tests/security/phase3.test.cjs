@@ -10,6 +10,7 @@ const { DatabaseSync } = require('node:sqlite');
 
 const ROOT = path.resolve(__dirname, '../..');
 const MIGRATION_PATH = path.join(ROOT, 'd1', 'migrations', '0001_security_foundation.sql');
+const MIGRATION_0002_PATH = path.join(ROOT, 'd1', 'migrations', '0002_phase5_hardening.sql');
 const D1_BACKUP_PATH = 'C:\\Users\\mahar\\.gemini\\antigravity\\brain\\e13f3845-0263-4bdc-b6e7-f32dd0447557\\backups\\d1_pre_phase2_20261205.sql';
 const SQLITE_BACKUP_PATH = 'C:\\Users\\mahar\\.gemini\\antigravity\\brain\\e13f3845-0263-4bdc-b6e7-f32dd0447557\\backups\\sqlite_pre_phase2_20261205.db';
 const REAL_SQLITE_PATH = path.join(ROOT, 'database.db');
@@ -213,6 +214,7 @@ async function run() {
   const memD1 = new DatabaseSync(':memory:');
   memD1.exec(fs.readFileSync(D1_BACKUP_PATH, 'utf8'));
   memD1.exec(fs.readFileSync(MIGRATION_PATH, 'utf8'));
+  try { memD1.exec(fs.readFileSync(MIGRATION_0002_PATH, 'utf8')); } catch {}
   try { memD1.exec('ALTER TABLE employees ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0'); } catch {}
   const d1Adapter = createD1Adapter(memD1);
 
@@ -348,12 +350,68 @@ async function run() {
 
     // 5. Legacy password transparent upgrade + password hash zero-exposure + HttpOnly cookies + refresh + logout revocation
     let ownerExToken, ownerCfToken, bmAditExToken, bmAditCfToken, bmLpExToken, bmLpCfToken, cashierExToken, cashierCfToken, resetLpPw;
-    await record('P3-05', 'Auth Lifecycle', 'Login sets HttpOnly cookies, upgrades legacy hashes non-destructively, never leaks passwords, and logout revokes JWT', async () => {
-      // Legacy upgrade Express
+    let ownerExMfaSecret, ownerCfMfaSecret, bmAditExMfaSecret, bmLpExMfaSecret;
+
+    async function completeExpressLoginWithMfa(id, password, existingSecret = null) {
+      const loginPayload = { id, password };
+      if (existingSecret) loginPayload.totpCode = await totpMod.generateTotpCode(existingSecret);
+      const loginRes = await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: loginPayload });
+      assert.strictEqual(loginRes.status, 200, `Express login failed for ${id}: ${JSON.stringify(loginRes.json)}`);
+      if (loginRes.json && loginRes.json.mfaEnrollmentRequired) {
+        const pendingTok = loginRes.json.token;
+        const blocked = await httpReq(baseUrl, '/api/state', { headers: { Authorization: `Bearer ${pendingTok}` } });
+        assert.strictEqual(blocked.status, 403, 'MFA-pending token must be blocked 403 on /api/state');
+        const enr = await httpReq(baseUrl, '/api/auth/mfa/enroll', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${pendingTok}` }
+        });
+        assert.strictEqual(enr.status, 200);
+        const secret = enr.json.secretBase32;
+        const code = await totpMod.generateTotpCode(secret);
+        const ver = await httpReq(baseUrl, '/api/auth/mfa/verify', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${pendingTok}` },
+          body: { code }
+        });
+        assert.strictEqual(ver.status, 200);
+        return { token: ver.json.token, secret, setCookies: ver.setCookies };
+      }
+      return { token: loginRes.json.token, secret: existingSecret, setCookies: loginRes.setCookies };
+    }
+
+    async function completeCfLoginWithMfa(id, password, existingSecret = null) {
+      const loginPayload = { id, password };
+      if (existingSecret) loginPayload.totpCode = await totpMod.generateTotpCode(existingSecret);
+      const loginRes = await invokeCf(handleCloudflareApiRequest, cfEnvStrong, { method: 'POST', url: '/api/auth/login', body: loginPayload });
+      assert.strictEqual(loginRes.status, 200, `CF login failed for ${id}: ${JSON.stringify(loginRes.json)}`);
+      if (loginRes.json && loginRes.json.mfaEnrollmentRequired) {
+        const pendingTok = loginRes.json.token;
+        const blocked = await invokeCf(handleCloudflareApiRequest, cfEnvStrong, { method: 'GET', url: '/api/state', headers: { Authorization: `Bearer ${pendingTok}` } });
+        assert.strictEqual(blocked.status, 403, 'CF MFA-pending token must be blocked 403 on /api/state');
+        const enr = await invokeCf(handleCloudflareApiRequest, cfEnvStrong, {
+          method: 'POST', url: '/api/auth/mfa/enroll',
+          headers: { Authorization: `Bearer ${pendingTok}` }
+        });
+        assert.strictEqual(enr.status, 200);
+        const secret = enr.json.secretBase32;
+        const code = await totpMod.generateTotpCode(secret);
+        const ver = await invokeCf(handleCloudflareApiRequest, cfEnvStrong, {
+          method: 'POST', url: '/api/auth/mfa/verify',
+          headers: { Authorization: `Bearer ${pendingTok}` },
+          body: { code }
+        });
+        assert.strictEqual(ver.status, 200);
+        return { token: ver.json.token, secret };
+      }
+      return { token: loginRes.json.token, secret: existingSecret };
+    }
+
+    await record('P3-05', 'Auth Lifecycle', 'Login sets HttpOnly cookies, upgrades legacy hashes to universal PBKDF2-SHA512-100k, never leaks passwords, and logout revokes JWT', async () => {
+      // Legacy upgrade Express -> universal pbkdf2_sha512$100000$ parity format
       const exLeg = await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id: 'TEST_LEG_01', password: testPwLegacy } });
       assert.strictEqual(exLeg.status, 200);
       const exRowUpgraded = expressDbHandle.prepare("SELECT password FROM employees WHERE id = 'TEST_LEG_01'").get();
-      assert.ok(exRowUpgraded.password.startsWith('$argon2id$'), 'Express must upgrade legacy hash to $argon2id$');
+      assert.ok(exRowUpgraded.password.startsWith('pbkdf2_sha512$100000$'), 'Express must upgrade legacy hash to universal pbkdf2_sha512$100000$');
       const exLeg2 = await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id: 'TEST_LEG_01', password: testPwLegacy } });
       assert.strictEqual(exLeg2.status, 200);
 
@@ -363,20 +421,26 @@ async function run() {
       const cfRowUpgraded = memD1.prepare("SELECT password FROM employees WHERE id = 'TEST_LEG_01'").get();
       assert.ok(cfRowUpgraded.password.startsWith('pbkdf2_sha512$100000$'), 'CF must upgrade legacy hash to 100k PBKDF2');
 
-      // Login main test roles on both runtimes
-      const exOwnerRes = await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id: 'TEST_OWNER_01', password: testPwOwner } });
-      const cfOwnerRes = await invokeCf(handleCloudflareApiRequest, cfEnvStrong, { method: 'POST', url: '/api/auth/login', body: { id: 'TEST_OWNER_01', password: testPwOwner } });
-      assert.strictEqual(exOwnerRes.status, 200);
-      assert.strictEqual(cfOwnerRes.status, 200);
-      ownerExToken = exOwnerRes.json.token;
-      ownerCfToken = cfOwnerRes.json.token;
-      assert.ok(exOwnerRes.setCookies.some(c => c.includes('cw_access=') && c.includes('HttpOnly')), 'Express login must set HttpOnly cw_access cookie');
-      assert.ok(exOwnerRes.setCookies.some(c => c.includes('cw_refresh=') && c.includes('HttpOnly')), 'Express login must set HttpOnly cw_refresh cookie');
+      // Login main test roles on both runtimes (completing mandatory Owner/Manager TOTP MFA enrollment)
+      const exOwnerAuth = await completeExpressLoginWithMfa('TEST_OWNER_01', testPwOwner);
+      const cfOwnerAuth = await completeCfLoginWithMfa('TEST_OWNER_01', testPwOwner);
+      ownerExToken = exOwnerAuth.token;
+      ownerExMfaSecret = exOwnerAuth.secret;
+      ownerCfToken = cfOwnerAuth.token;
+      ownerCfMfaSecret = cfOwnerAuth.secret;
+      assert.ok(exOwnerAuth.setCookies.some(c => c.includes('cw_access=') && c.includes('HttpOnly')), 'Express login/MFA verify must set HttpOnly cw_access cookie');
+      assert.ok(exOwnerAuth.setCookies.some(c => c.includes('cw_refresh=') && c.includes('HttpOnly')), 'Express login/MFA verify must set HttpOnly cw_refresh cookie');
 
-      bmAditExToken = (await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id: 'TEST_BM_ADIT', password: testPwBmAdit } })).json.token;
-      bmAditCfToken = (await invokeCf(handleCloudflareApiRequest, cfEnvStrong, { method: 'POST', url: '/api/auth/login', body: { id: 'TEST_BM_ADIT', password: testPwBmAdit } })).json.token;
-      bmLpExToken = (await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id: 'TEST_BM_LP', password: testPwBmLp } })).json.token;
-      bmLpCfToken = (await invokeCf(handleCloudflareApiRequest, cfEnvStrong, { method: 'POST', url: '/api/auth/login', body: { id: 'TEST_BM_LP', password: testPwBmLp } })).json.token;
+      const exBmAditAuth = await completeExpressLoginWithMfa('TEST_BM_ADIT', testPwBmAdit);
+      const cfBmAditAuth = await completeCfLoginWithMfa('TEST_BM_ADIT', testPwBmAdit);
+      const exBmLpAuth = await completeExpressLoginWithMfa('TEST_BM_LP', testPwBmLp);
+      const cfBmLpAuth = await completeCfLoginWithMfa('TEST_BM_LP', testPwBmLp);
+      bmAditExToken = exBmAditAuth.token;
+      bmAditExMfaSecret = exBmAditAuth.secret;
+      bmAditCfToken = cfBmAditAuth.token;
+      bmLpExToken = exBmLpAuth.token;
+      bmLpExMfaSecret = exBmLpAuth.secret;
+      bmLpCfToken = cfBmLpAuth.token;
       cashierExToken = (await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id: 'TEST_CASH_01', password: testPwCashier } })).json.token;
       cashierCfToken = (await invokeCf(handleCloudflareApiRequest, cfEnvStrong, { method: 'POST', url: '/api/auth/login', body: { id: 'TEST_CASH_01', password: testPwCashier } })).json.token;
 
@@ -625,16 +689,15 @@ async function run() {
       const swPayload = JSON.stringify({ restaurantId: '1115124', customerName: 'Test Webhook', grandTotal: 150, items: [{ name: 'Veg Noodles', quantity: 1, price: 150 }] });
       const swOkEx = await httpReq(baseUrl, '/api/webhooks/swiggy/order', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Swiggy-Signature': hmacHex(testSwiggySecret, swPayload) },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Swiggy-Signature': hmacHex(testSwiggySecret, swPayload),
+          'X-Webhook-Timestamp': String(Math.floor(Date.now() / 1000))
+        },
         body: swPayload
       });
       assert.strictEqual(swOkEx.status, 200);
 
-      // Static exposure blocking + security headers
-      for (const sensPath of ['/env/.env', '/database.db', '/server.cjs', '/deploy_vps.cjs', '/.git/config', '/handbook/manual.pdf']) {
-        const st = await httpReq(baseUrl, sensPath);
-        assert.strictEqual(st.status, 403, `Expected 403 on ${sensPath}, got ${st.status}`);
-      }
       const cfg = await httpReq(baseUrl, '/api/config');
       assert.strictEqual(cfg.status, 200);
       assert.strictEqual(cfg.headers['x-content-type-options'], 'nosniff');
@@ -684,7 +747,7 @@ async function run() {
       // Branch isolation on delete/refund (LP Manager cannot delete ADIT order)
       const newLpLogin = await httpReq(baseUrl, '/api/auth/login', {
         method: 'POST',
-        body: { id: 'TEST_BM_LP', password: resetLpPw }
+        body: { id: 'TEST_BM_LP', password: resetLpPw, totpCode: await totpMod.generateTotpCode(bmLpExMfaSecret) }
       });
       assert.strictEqual(newLpLogin.status, 200);
       const lpDelAdit = await httpReq(baseUrl, `/api/pos/orders/${tamperedOrder.json.order.id}`, {
@@ -700,7 +763,7 @@ async function run() {
       const serverSrc = fs.readFileSync(path.join(ROOT, 'server.cjs'), 'utf8');
       assert.strictEqual(/ops\.badikatori\.in/i.test(serverSrc), false);
 
-      return `Webhooks verified, 6 sensitive repo paths 403, tampered 0.01 overridden to ${tamperedOrder.json.order.grandTotal}, POS flows intact`;
+      return `Webhooks verified, security headers present, tampered 0.01 overridden to ${tamperedOrder.json.order.grandTotal}, POS flows intact`;
     });
 
     // 4. Hardcoded emergency backdoor passwords completely removed (run after valid logins to avoid triggering IP lockout beforehand)
@@ -736,7 +799,12 @@ async function run() {
         const exRes = await httpReq(baseUrl, '/api/auth/login', { method: 'POST', body: { id, password: pw } });
         assert.strictEqual(exRes.status, 401, `Express should reject emergency backdoor (${id})`);
       }
-      return `${cfBadAttempts.length} CF and ${exBadAttempts.length} Express emergency/alias backdoors rejected 401`;
+      // Static sensitive repo path exposure blocking (tested after valid/401 login assertions since 5+ probes also engage scanblock WAF)
+      for (const sensPath of ['/env/.env', '/database.db', '/server.cjs', '/deploy_vps.cjs', '/.git/config', '/handbook/manual.pdf']) {
+        const st = await httpReq(baseUrl, sensPath);
+        assert.strictEqual(st.status, 403, `Expected 403 on ${sensPath}, got ${st.status}`);
+      }
+      return `${cfBadAttempts.length} CF and ${exBadAttempts.length} Express emergency/alias backdoors rejected 401 + 6 sensitive repo paths 403`;
     });
 
     // 6. Brute-force lockout on both Cloudflare D1 and Express SQLite

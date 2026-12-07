@@ -18,7 +18,7 @@
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community/styles/ag-grid.css">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community/styles/ag-theme-alpine.css">
     <script defer src="https://cdn.jsdelivr.net/npm/ag-grid-community/dist/ag-grid-community.min.js"></script>
-  <script type="module" crossorigin src="./assets/index-73hCleke.js"></script>
+  <script type="module" crossorigin src="./assets/index-XMTGMnM9.js"></script>
   <link rel="stylesheet" crossorigin href="./assets/index-DxMII4Uo.css">
 </head>
 <body>
@@ -41,6 +41,12 @@
                 <div class="login-form-group" id="login-mfa-group" style="display: none;">
                     <label class="login-label" for="login-mfa-code">Authenticator / Recovery Code</label>
                     <input type="text" id="login-mfa-code" class="login-input" placeholder="6-digit TOTP or recovery code" autocomplete="one-time-code" />
+                </div>
+                <div id="login-mfa-setup-panel" style="display: none; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.16); border-radius: 10px; padding: 12px; margin-bottom: 12px; font-size: 0.82rem; color: #f8fafc;">
+                    <div style="font-weight: 700; margin-bottom: 6px; color: #fbbf24;">Mandatory Authenticator Setup</div>
+                    <p style="margin: 0 0 8px 0; color: #cbd5e1; line-height: 1.4;">Add this secret key to Google Authenticator / 1Password / Authy, save your recovery codes offline, then enter the 6-digit code above to finish sign-in.</p>
+                    <div style="margin-bottom: 6px;"><span style="color:#94a3b8;">Secret Key:</span> <code id="login-mfa-secret" style="user-select:all; font-weight:700; color:#fff; word-break:break-all;"></code></div>
+                    <div><span style="color:#94a3b8;">Recovery Codes:</span> <code id="login-mfa-recovery" style="user-select:all; color:#e2e8f0; word-break:break-all;"></code></div>
                 </div>
                 <div id="login-error-msg" class="login-error" role="alert"></div>
                 <button type="submit" id="login-submit-btn" class="login-btn">Sign In</button>
