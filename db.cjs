@@ -1,6 +1,8 @@
 const fs = require('fs');
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, 'env', '.env') });
+const _rootEnvPath = path.join(__dirname, '.env');
+const _legacyEnvPath = path.join(__dirname, 'env', '.env');
+require('dotenv').config({ path: fs.existsSync(_rootEnvPath) ? _rootEnvPath : _legacyEnvPath, quiet: true });
 const XLSX = require('xlsx');
 
 let SqliteDriver = null;

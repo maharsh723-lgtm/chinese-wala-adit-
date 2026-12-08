@@ -7,6 +7,11 @@
 
 const fs = require('fs');
 const path = require('path');
+try {
+  const _rootEnvPath = path.join(__dirname, '..', '.env');
+  const _legacyEnvPath = path.join(__dirname, '..', 'env', '.env');
+  require('dotenv').config({ path: fs.existsSync(_rootEnvPath) ? _rootEnvPath : _legacyEnvPath, quiet: true });
+} catch {}
 const readline = require('readline');
 const { execFileSync } = require('child_process');
 const { DatabaseSync } = require('node:sqlite');

@@ -6,8 +6,11 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
-require('dotenv').config({ path: path.join(__dirname, 'env', '.env') });
+const _rootEnvPath = path.join(__dirname, '.env');
+const _legacyEnvPath = path.join(__dirname, 'env', '.env');
+require('dotenv').config({ path: fs.existsSync(_rootEnvPath) ? _rootEnvPath : _legacyEnvPath, quiet: true });
 const express = require('express');
 const compression = require('compression');
 const { db, dbReady, getEstimatedUnitCost, syncAndRepairInventoryUnitCosts, resolveMenuItemImage } = require('./db.cjs');
@@ -73,7 +76,6 @@ const {
   verifyStepUpTotp
 } = require('./lib/security/sessionEngine.js');
 const XLSX = require('xlsx');
-const fs = require('fs');
 const multer = require('multer');
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -2826,14 +2828,14 @@ app.post('/api/pos/requisitions/send-confirmation-sms', authenticateToken, async
   const { poId, amount, branchName, items } = req.body || {};
   const auth = requirePerm(req, res, PERMISSIONS.PROCUREMENT_CREATE, branchName || null);
   if (!auth) return;
-  const targetPhone = "9978673137";
+  const targetPhone = process.env.FAST2SMS_TARGET_PHONE || process.env.SUPPLIER_PHONE || '';
   
   // Fast2SMS Fallback
   const smsApiKey = process.env.FAST2SMS_API_KEY;
   
   // Telegram Integration
   const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
-  const telegramChatId = process.env.TELEGRAM_CHAT_ID || '-5352187849';
+  const telegramChatId = String(process.env.TELEGRAM_CHAT_ID || '');
   
   let itemDetails = '';
   if (items && Array.isArray(items) && items.length > 0) {
@@ -2865,15 +2867,15 @@ app.post('/api/pos/requisitions/send-confirmation-sms', authenticateToken, async
         console.log(`[Requisition Telegram Response] PO: ${poId}`, telegramResult);
     }
     
-    if (smsApiKey) {
+    if (smsApiKey && targetPhone) {
         // Send via Fast2SMS
-        const url = `https://www.fast2sms.com/dev/bulkV2?authorization=${encodeURIComponent(smsApiKey)}&route=q&message=${encodeURIComponent(message)}&flash=0&numbers=${targetPhone}`;
+        const url = `https://www.fast2sms.com/dev/bulkV2?authorization=${encodeURIComponent(smsApiKey)}&route=q&message=${encodeURIComponent(message)}&flash=0&numbers=${encodeURIComponent(targetPhone)}`;
         const response = await fetch(url);
         smsResult = await response.json();
         console.log(`[Requisition SMS Response] PO: ${poId}`, smsResult);
     }
     
-    if (!telegramToken && !smsApiKey) {
+    if (!telegramToken && !(smsApiKey && targetPhone)) {
         console.log(`[Background Message Simulation] Target: ${targetPhone} | Msg: ${message}`);
         isSimulated = true;
     }
@@ -6965,14 +6967,14 @@ async function sendBackgroundNotification(orderId) {
     if (!order) return;
 
     const message = `CHINESE WALA: Order ${order.id} is confirmed & paid. Total: Rs ${parseFloat(order.grandTotal).toFixed(2)}. Mode: ${order.paymentMethod}. Customer: ${order.customerName || 'Guest'}.`;
-    const targetPhone = "9978673137";
+    const targetPhone = process.env.FAST2SMS_TARGET_PHONE || process.env.SUPPLIER_PHONE || '';
     const apiKey = process.env.FAST2SMS_API_KEY;
 
-    if (!apiKey) {
+    if (!apiKey || !targetPhone) {
       return;
     }
 
-    const url = `https://www.fast2sms.com/dev/bulkV2?authorization=${encodeURIComponent(apiKey)}&route=q&message=${encodeURIComponent(message)}&flash=0&numbers=${targetPhone}`;
+    const url = `https://www.fast2sms.com/dev/bulkV2?authorization=${encodeURIComponent(apiKey)}&route=q&message=${encodeURIComponent(message)}&flash=0&numbers=${encodeURIComponent(targetPhone)}`;
     const response = await fetch(url);
     await response.json();
   } catch (err) {

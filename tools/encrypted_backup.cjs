@@ -6,6 +6,11 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+try {
+  const _rootEnvPath = path.join(__dirname, '..', '.env');
+  const _legacyEnvPath = path.join(__dirname, '..', 'env', '.env');
+  require('dotenv').config({ path: fs.existsSync(_rootEnvPath) ? _rootEnvPath : _legacyEnvPath, quiet: true });
+} catch {}
 const zlib = require('zlib');
 const { DatabaseSync } = require('node:sqlite');
 
