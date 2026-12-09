@@ -91,6 +91,14 @@ function initApp() {
         lastStateJson = "";
         currentUser = null;
         currentRole = null;
+        posReservations = [];
+        if (typeof _cwDismissedReservationAlerts !== "undefined") _cwDismissedReservationAlerts.clear();
+        if (typeof _cwShownReservationToasts !== "undefined") _cwShownReservationToasts.clear();
+        const alertBannerEl = document.getElementById("reservationAlertBanner");
+        if (alertBannerEl) {
+            alertBannerEl.style.display = "none";
+            alertBannerEl.innerHTML = "";
+        }
         const mfaGroup = document.getElementById("login-mfa-group");
         const mfaSetupPanel = document.getElementById("login-mfa-setup-panel");
         const mfaSecretEl = document.getElementById("login-mfa-secret");
@@ -270,6 +278,7 @@ function initApp() {
                 }
                 ensureSocketConnected();
                 syncStateFromServer(true);
+                syncPosNotifications();
             } catch (err) {
                 if (errorMsg) errorMsg.textContent = err.message || "MFA verification failed.";
             } finally {
@@ -361,6 +370,7 @@ function initApp() {
             }
             ensureSocketConnected();
             syncStateFromServer(true);
+            syncPosNotifications();
         } catch (err) {
             if (errorMsg) errorMsg.textContent = err.message || "Login failed.";
         } finally {
@@ -436,6 +446,9 @@ function initApp() {
     let posModifiers = [];
     let posCustomers = [];
     let posTables = [];
+    let posReservations = [];
+    const _cwDismissedReservationAlerts = new Set();
+    const _cwShownReservationToasts = new Set();
     let posCoupons = [];
     let posKitchenOrders = [];
     let posOrders = [];
@@ -879,6 +892,7 @@ function initApp() {
                 posModifiers = data.posModifiers || [];
                 posCustomers = data.posCustomers || [];
                 posTables = data.posTables || [];
+                posReservations = data.tableReservations || [];
                 posCoupons = data.posCoupons || [];
                 posKitchenOrders = data.posKitchenOrders || [];
                 posOrders = data.posOrders || [];
@@ -920,6 +934,9 @@ function initApp() {
 
                 // Re-render current active screen to reflect latest database state
                 renderAllLists();
+                if (typeof evaluateClientReservationAlerts === "function") {
+                    evaluateClientReservationAlerts();
+                }
             }
         } catch (err) {
             console.warn('Failed to sync state from server:', err && err.message ? err.message : err);
@@ -987,8 +1004,19 @@ function initApp() {
     setInterval(() => {
         if (window._cwAuthenticated && document.visibilityState !== 'hidden') {
             syncStateFromServer(false);
+            if (typeof syncPosNotifications === "function") syncPosNotifications();
         }
     }, 20000);
+
+    // 15-second Table Reservation Alert watcher (ensures 15-minute prior notice never waits)
+    setInterval(() => {
+        if (window._cwAuthenticated) {
+            if (typeof evaluateClientReservationAlerts === "function") evaluateClientReservationAlerts();
+            if (currentActiveScreen === 'tables' && typeof renderTablesScreen === 'function') {
+                renderTablesScreen();
+            }
+        }
+    }, 15000);
 
     // Configure Sidebar options and hide unnecessary menus
     function configureSidebarForRoles() {
@@ -7905,10 +7933,76 @@ function initApp() {
     const drawerOverlay = document.getElementById("drawerOverlay");
     const notificationDrawer = document.getElementById("notificationDrawer");
 
+    const _renderedServerNotifIds = new Set();
+    const _toastedServerNotifIds = new Set();
+
+    async function syncPosNotifications() {
+        if (!window._cwAuthenticated) return;
+        const allowedRoles = ["owner", "super_admin", "manager", "branch_manager", "sm", "bm", "cashier", "staff", "crew"];
+        const rKey = String((currentUser && (currentUser.normalizedRole || currentUser.roleKey)) || currentRole || "").toLowerCase();
+        if (!allowedRoles.some((r) => rKey.includes(r))) return;
+        try {
+            const res = await fetch(`${API_BASE}/api/pos/notifications?_t=${Date.now()}`);
+            if (!res.ok) return;
+            const items = await res.json().catch(() => []);
+            if (!Array.isArray(items)) return;
+
+            const unreadCount = items.filter((n) => !n.isRead).length;
+            const notifBadge = document.getElementById("navNotifBadge") || document.querySelector(".header-btn-badge");
+            if (notifBadge) {
+                notifBadge.textContent = String(unreadCount);
+                notifBadge.style.display = unreadCount > 0 ? "inline-flex" : "none";
+            }
+
+            const drawerBody = document.getElementById("drawerNotificationsList") || document.querySelector("#notificationDrawer .drawer-body");
+            items.slice().reverse().forEach((n) => {
+                if (!n || !n.id) return;
+                if (!_renderedServerNotifIds.has(n.id) && drawerBody) {
+                    _renderedServerNotifIds.add(n.id);
+                    const safeId = escapeHTML(String(n.id));
+                    const isResv = String(n.title || "").toLowerCase().includes("reservation");
+                    const borderColor = isResv ? "#f59e0b" : "#10b981";
+                    const timeLabel = n.timestamp
+                        ? new Date(n.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                        : "Now";
+                    const cardHtml = `
+                        <div class="notification-card server-notif-card" id="srv-${safeId}" style="border-left: 4px solid ${borderColor}; margin-bottom: 12px; padding: 12px 14px; background: rgba(255,255,255,0.04); border-radius: 8px;">
+                            <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom: 4px; gap: 8px;">
+                                <strong style="font-size:0.85rem; color:var(--text-primary);">${escapeHTML(String(n.title || "Notification"))}</strong>
+                                <span style="font-size:0.7rem; color:var(--text-tertiary); white-space:nowrap;">${escapeHTML(timeLabel)}</span>
+                            </div>
+                            <p style="font-size:0.8rem; color:var(--text-secondary); margin: 4px 0 6px 0; line-height: 1.4;">${escapeHTML(String(n.message || ""))}</p>
+                        </div>
+                    `;
+                    drawerBody.insertAdjacentHTML("afterbegin", cardHtml);
+                }
+                if (!n.isRead && !_toastedServerNotifIds.has(n.id) && String(n.title || "").toLowerCase().includes("reservation")) {
+                    _toastedServerNotifIds.add(n.id);
+                    if (typeof showToast === "function") {
+                        showToast(`${n.title}: ${n.message}`, "warning");
+                    }
+                }
+            });
+        } catch (err) {
+            console.warn("Notification sync error:", err && err.message ? err.message : err);
+        }
+    }
+
     if (notificationsTriggerBtn && notificationDrawer && drawerOverlay) {
         notificationsTriggerBtn.addEventListener("click", () => {
             notificationDrawer.classList.add("active");
             drawerOverlay.classList.add("active");
+            syncPosNotifications().then(() => {
+                fetch(`${API_BASE}/api/pos/notifications/read`, { method: "POST" })
+                    .then(() => {
+                        const badge = document.getElementById("navNotifBadge") || document.querySelector(".header-btn-badge");
+                        if (badge) {
+                            badge.textContent = "0";
+                            badge.style.display = "none";
+                        }
+                    })
+                    .catch(() => {});
+            });
         });
     }
 
@@ -7938,36 +8032,38 @@ function initApp() {
         }
     };
 
-    window.addOwnerDashboardNotification = function(title, message, type = "success") {
-        const drawerBody = document.querySelector("#notificationDrawer .drawer-body") || document.querySelector(".drawer-body");
-        const notifBadge = document.querySelector(".nav-notification-badge") || document.getElementById("navNotifBadge");
-        
+    window.addOwnerDashboardNotification = function(title, message, type = "success", dedupId = null) {
+        const drawerBody = document.getElementById("drawerNotificationsList") || document.querySelector("#notificationDrawer .drawer-body") || document.querySelector(".drawer-body");
+        const notifBadge = document.getElementById("navNotifBadge") || document.querySelector(".nav-notification-badge") || document.querySelector(".header-btn-badge");
+        const notifId = dedupId ? `notif_${String(dedupId).replace(/[^A-Za-z0-9_-]/g, "_")}` : ("notif_" + Date.now());
+        if (dedupId && document.getElementById(notifId)) return;
+
         if (notifBadge) {
-            let count = parseInt(notifBadge.textContent) || 0;
-            notifBadge.textContent = count + 1;
+            const count = parseInt(notifBadge.textContent, 10) || 0;
+            notifBadge.textContent = String(count + 1);
             notifBadge.style.display = "inline-flex";
         }
 
-        const notifId = "notif_" + Date.now();
         const iconColor = type === "error" ? "#ef4444" : (type === "warning" ? "#f59e0b" : "#10b981");
-        
         const cardHtml = `
-            <div class="notification-card" id="${notifId}" style="border-left: 4px solid ${iconColor}; margin-bottom: 12px; padding: 12px 14px; background: rgba(255,255,255,0.04); border-radius: 8px;">
+            <div class="notification-card" id="${escapeHTML(notifId)}" style="border-left: 4px solid ${iconColor}; margin-bottom: 12px; padding: 12px 14px; background: rgba(255,255,255,0.04); border-radius: 8px;">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom: 4px;">
-                    <strong style="font-size:0.85rem; color:#fff; display:flex; align-items:center; gap:6px;">
-                        ${title}
+                    <strong style="font-size:0.85rem; color:var(--text-primary); display:flex; align-items:center; gap:6px;">
+                        ${escapeHTML(String(title || ""))}
                     </strong>
-                    <span style="font-size:0.7rem; color:#aaa;">Just now</span>
+                    <span style="font-size:0.7rem; color:var(--text-tertiary);">Just now</span>
                 </div>
-                <p style="font-size:0.8rem; color:#ccc; margin: 4px 0 8px 0; line-height: 1.4;">${message}</p>
+                <p style="font-size:0.8rem; color:var(--text-secondary); margin: 4px 0 8px 0; line-height: 1.4;">${escapeHTML(String(message || ""))}</p>
                 <div style="display:flex; gap:8px;">
-                    <button type="button" onclick="window.dismissNotification('${notifId}')" style="background:none; border:none; color:#aaa; font-size:0.75rem; cursor:pointer; padding:0;">Dismiss</button>
+                    <button type="button" class="dismiss-notif-btn" data-dismiss-notif="${escapeHTML(notifId)}" style="background:none; border:none; color:var(--text-tertiary); font-size:0.75rem; cursor:pointer; padding:0;">Dismiss</button>
                 </div>
             </div>
         `;
 
         if (drawerBody) {
-            drawerBody.insertAdjacentHTML('afterbegin', cardHtml);
+            drawerBody.insertAdjacentHTML("afterbegin", cardHtml);
+            const btn = drawerBody.querySelector(`[data-dismiss-notif="${CSS.escape ? CSS.escape(notifId) : notifId}"]`);
+            if (btn) btn.addEventListener("click", () => window.dismissNotification(notifId));
         }
     };
 
@@ -11478,6 +11574,14 @@ function initApp() {
             socket.on('table_update', () => {
                 syncStateFromServer(true);
             });
+            socket.on('reservation_alert_15m', (data) => {
+                if (!data || !data.id) return;
+                syncStateFromServer(true);
+                syncPosNotifications();
+                if (typeof evaluateClientReservationAlerts === "function") {
+                    evaluateClientReservationAlerts(data);
+                }
+            });
             socket.on('live_sales_update', () => {
                 syncStateFromServer(true);
             });
@@ -11536,21 +11640,24 @@ function initApp() {
         renderTableFloorPlan();
     }
 
-    function showToast(msg) {
+    let _posToastTimer = null;
+    function showToast(msg, variant = 'success') {
         let toast = document.getElementById("posToast");
         if (!toast) {
             toast = document.createElement("div");
             toast.id = "posToast";
-            toast.style.cssText = "position:fixed; bottom:20px; right:20px; background:var(--accent-green); color:#fff; padding:12px 24px; border-radius:8px; z-index:99999; box-shadow:var(--shadow-lg); font-size:0.85rem; font-weight:700; transition:all 0.3s cubic-bezier(0.16, 1, 0.3, 1); opacity:0; pointer-events:none; transform:translateY(10px);";
+            toast.style.cssText = "position:fixed; bottom:20px; right:20px; background:var(--accent-green); color:#fff; padding:12px 24px; border-radius:8px; z-index:99999; box-shadow:var(--shadow-lg); font-size:0.85rem; font-weight:700; transition:all 0.3s cubic-bezier(0.16, 1, 0.3, 1); opacity:0; pointer-events:none; transform:translateY(10px); max-width:440px;";
             document.body.appendChild(toast);
         }
+        toast.style.background = variant === 'warning' ? '#d97706' : (variant === 'error' ? '#dc2626' : 'var(--accent-green)');
         toast.textContent = msg;
         toast.style.opacity = "1";
         toast.style.transform = "translateY(0)";
-        setTimeout(() => { 
+        if (_posToastTimer) clearTimeout(_posToastTimer);
+        _posToastTimer = setTimeout(() => { 
             toast.style.opacity = "0"; 
             toast.style.transform = "translateY(10px)";
-        }, 4000);
+        }, variant === 'warning' ? 7000 : 4000);
     }
 
     function renderCustomerDropdown() {
@@ -11662,17 +11769,56 @@ function initApp() {
         );
     }
 
+    function getConfirmedReservationsForTable(tbl, storeName) {
+        if (!tbl || !Array.isArray(posReservations)) return [];
+        const tKey = String(tbl.name || '').trim().toLowerCase();
+        const sName = storeName || tbl.store || getPOSStore();
+        return posReservations
+            .filter(r =>
+                r &&
+                r.status === 'Confirmed' &&
+                String(r.tableName || '').trim().toLowerCase() === tKey &&
+                (!r.store || r.store === sName)
+            )
+            .sort((a, b) => Date.parse(a.reservationTime || '') - Date.parse(b.reservationTime || ''));
+    }
+
+    function formatShortResvTime(isoStr) {
+        const ms = Date.parse(isoStr || '');
+        if (!Number.isFinite(ms)) return '';
+        try {
+            return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        } catch {
+            return '';
+        }
+    }
+
+    function isTableCurrentlyReserved(tbl) {
+        if (!tbl || isTableCurrentlyOccupied(tbl)) return false;
+        if (tbl.status === 'Reserved') return true;
+        const cutoff = Date.now() - 60 * 60 * 1000;
+        return getConfirmedReservationsForTable(tbl, tbl.store).some(r => Date.parse(r.reservationTime || '') >= cutoff);
+    }
+
     function renderTableDropdown() {
         const select = document.getElementById("posTableSelect");
         if (!select) return;
         
-        const storeTables = posTables.filter(t => t.store === getPOSStore());
+        const storeName = getPOSStore();
+        const storeTables = posTables.filter(t => t.store === storeName);
         let optionsHtml = '<option value="">-- Choose Table --</option>';
         storeTables.forEach(tbl => {
             const occupied = isTableCurrentlyOccupied(tbl);
-            const label = occupied ? `${tbl.name} (OCCUPIED)` : tbl.name;
+            const resvList = getConfirmedReservationsForTable(tbl, storeName);
+            const reserved = !occupied && isTableCurrentlyReserved(tbl);
+            let label = escapeHTML(tbl.name);
+            if (occupied) label = `${escapeHTML(tbl.name)} (OCCUPIED)`;
+            else if (reserved) {
+                const nextTime = resvList[0] ? ` • ${formatShortResvTime(resvList[0].reservationTime)}` : '';
+                label = `${escapeHTML(tbl.name)} (RESERVED${nextTime})`;
+            }
             const selectedAttr = tbl.name === posSelectedTable ? 'selected' : '';
-            optionsHtml += `<option value="${tbl.name}" ${selectedAttr}>${label}</option>`;
+            optionsHtml += `<option value="${escapeHTML(tbl.name)}" ${selectedAttr}>${label}</option>`;
         });
         select.innerHTML = optionsHtml;
     }
@@ -11681,7 +11827,8 @@ function initApp() {
         const previewGrid = document.getElementById("posTableGridPreview");
         if (!previewGrid) return;
         
-        const storeTables = posTables.filter(t => t.store === getPOSStore());
+        const storeName = getPOSStore();
+        const storeTables = posTables.filter(t => t.store === storeName);
         if (storeTables.length === 0) {
             previewGrid.innerHTML = '<div style="grid-column:1/-1; font-size:0.75rem; text-align:center; padding:10px; color:var(--text-tertiary);">No tables configured.</div>';
             return;
@@ -11692,13 +11839,14 @@ function initApp() {
             const isSelected = tbl.name === posSelectedTable;
             const activeClass = isSelected ? 'active' : '';
             const occupied = isTableCurrentlyOccupied(tbl);
-            const statusClass = occupied ? 'occupied' : 'available';
-            const icon = occupied ? 'users' : 'circle-check';
+            const reserved = !occupied && isTableCurrentlyReserved(tbl);
+            const statusClass = occupied ? 'occupied' : (reserved ? 'reserved' : 'available');
+            const icon = occupied ? 'users' : (reserved ? 'calendar-clock' : 'circle-check');
             
             const capacity = tbl.capacity || 4;
             gridHtml += `
-                <div class="pos-mini-table-cell ${statusClass} ${activeClass}" data-table-name="${tbl.name}">
-                    <div class="table-name-lbl">${tbl.name}</div>
+                <div class="pos-mini-table-cell ${statusClass} ${activeClass}" data-table-name="${escapeHTML(tbl.name)}">
+                    <div class="table-name-lbl">${escapeHTML(tbl.name)}</div>
                     <div class="table-capacity-lbl">${capacity} Pax</div>
                     <i data-lucide="${icon}" class="table-status-icon-mini"></i>
                 </div>
@@ -12181,6 +12329,321 @@ function initApp() {
         }
     }
 
+    function toLocalDatetimeInputValue(dateObj) {
+        const d = dateObj instanceof Date ? dateObj : new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function playReservationReminderBeep() {
+        try {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) return;
+            const ctx = new Ctx();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(880, ctx.currentTime);
+            gain.gain.setValueAtTime(0.06, ctx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.36);
+            setTimeout(() => { try { ctx.close(); } catch {} }, 450);
+        } catch {}
+    }
+
+    function getDueReservationsList() {
+        const nowMs = Date.now();
+        const activeStore = currentStore === 'All' ? null : getPOSStore();
+        return (posReservations || [])
+            .filter(r => {
+                if (!r || r.status !== 'Confirmed') return false;
+                if (activeStore && r.store && r.store !== activeStore) return false;
+                const ms = Date.parse(r.reservationTime || '');
+                if (!Number.isFinite(ms)) return false;
+                const diffMs = ms - nowMs;
+                return diffMs <= 15 * 60 * 1000 && diffMs >= -5 * 60 * 1000;
+            })
+            .sort((a, b) => Date.parse(a.reservationTime || '') - Date.parse(b.reservationTime || ''));
+    }
+
+    function renderReservationAlertBanner(dueList) {
+        const banner = document.getElementById("reservationAlertBanner");
+        if (!banner) return;
+        const visibleAlerts = (dueList || []).filter(r => r && !_cwDismissedReservationAlerts.has(r.id));
+        if (visibleAlerts.length === 0) {
+            banner.style.display = "none";
+            banner.innerHTML = "";
+            return;
+        }
+        const nowMs = Date.now();
+        banner.style.display = "flex";
+        banner.innerHTML = visibleAlerts.map(r => {
+            const diffMin = Math.ceil((Date.parse(r.reservationTime) - nowMs) / 60000);
+            const timingText = diffMin <= 0 ? "Arriving Now" : `In ${diffMin} min`;
+            const timeStr = formatShortResvTime(r.reservationTime);
+            return `
+                <div class="reservation-alert-item" data-resv-alert-id="${escapeHTML(r.id)}">
+                    <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                        <span class="reservation-countdown-badge urgent">${escapeHTML(timingText)} • 15m Alert</span>
+                        <div>
+                            <div style="font-weight:800; font-size:0.92rem;">
+                                ${escapeHTML(r.tableName)} — ${escapeHTML(r.customerName)} (${escapeHTML(r.customerPhone || '')})
+                            </div>
+                            <div style="font-size:0.78rem; color:var(--text-secondary);">
+                                Reserved for <strong>${escapeHTML(timeStr)}</strong> &bull; ${Number(r.partySize || 2)} guests${r.notes ? ' • ' + escapeHTML(r.notes) : ''}
+                            </div>
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                        <button type="button" class="saas-btn saas-btn-primary" style="padding:6px 12px; font-size:0.78rem; font-weight:700;" data-resv-action="seat" data-resv-id="${escapeHTML(r.id)}" data-resv-table="${escapeHTML(r.tableName)}">Seat Guest</button>
+                        <button type="button" class="saas-btn saas-btn-secondary" style="padding:6px 10px; font-size:0.78rem; font-weight:700;" data-resv-action="view-tables">Tables</button>
+                        <button type="button" class="saas-btn saas-btn-secondary" style="padding:6px 10px; font-size:0.78rem;" data-resv-action="dismiss-alert" data-resv-id="${escapeHTML(r.id)}">Dismiss</button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function evaluateClientReservationAlerts(pushedAlert = null) {
+        if (!window._cwAuthenticated) return;
+        const dueList = getDueReservationsList();
+        if (pushedAlert && pushedAlert.id && !dueList.some(d => d.id === pushedAlert.id)) {
+            dueList.unshift(pushedAlert);
+        }
+        const nowMs = Date.now();
+        dueList.forEach(r => {
+            if (!r || !r.id || _cwShownReservationToasts.has(r.id)) return;
+            _cwShownReservationToasts.add(r.id);
+            const diffMin = Math.max(0, Math.ceil((Date.parse(r.reservationTime) - nowMs) / 60000));
+            const timeLabel = formatShortResvTime(r.reservationTime);
+            const alertTitle = `Reservation in ${diffMin} min (${r.tableName})`;
+            const alertMsg = `${r.customerName} (${r.customerPhone || ''}) arriving at ${timeLabel} (${Number(r.partySize || 2)} pax).`;
+            showToast(`Upcoming Reservation (${r.tableName}): ${r.customerName} at ${timeLabel} (${diffMin} min)`, 'warning');
+            if (typeof window.addOwnerDashboardNotification === "function") {
+                window.addOwnerDashboardNotification(alertTitle, alertMsg, 'warning', r.id);
+            }
+            playReservationReminderBeep();
+            try {
+                if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+                    new Notification(alertTitle, { body: alertMsg });
+                }
+            } catch {}
+        });
+        renderReservationAlertBanner(dueList);
+    }
+
+    function openReserveTableModal(preselectedTable = '') {
+        const modal = document.getElementById("modalTableReservation");
+        const tableSelect = document.getElementById("resvTableSelect");
+        const nameInput = document.getElementById("resvCustomerName");
+        const phoneInput = document.getElementById("resvCustomerPhone");
+        const dtInput = document.getElementById("resvDateTime");
+        const paxInput = document.getElementById("resvPartySize");
+        const notesInput = document.getElementById("resvNotes");
+        const errBox = document.getElementById("resvFormError");
+        if (!modal || !tableSelect) return;
+
+        const storeName = getPOSStore();
+        const storeTables = (posTables || []).filter(t => t.store === storeName);
+        if (storeTables.length === 0) {
+            showToast(`No tables configured for ${storeName}.`, 'error');
+            return;
+        }
+        tableSelect.innerHTML = storeTables
+            .map(t => `<option value="${escapeHTML(t.name)}">${escapeHTML(t.name)} (${escapeHTML(t.status || 'Available')})</option>`)
+            .join('');
+        if (preselectedTable) {
+            const matched = storeTables.find(t => String(t.name || '').toLowerCase() === String(preselectedTable).toLowerCase());
+            if (matched) tableSelect.value = matched.name;
+        }
+        if (nameInput) nameInput.value = "";
+        if (phoneInput) phoneInput.value = "";
+        if (paxInput) paxInput.value = "2";
+        if (notesInput) notesInput.value = "";
+        if (dtInput) {
+            const now = new Date();
+            const defaultTarget = new Date(now.getTime() + 30 * 60 * 1000);
+            dtInput.min = toLocalDatetimeInputValue(now);
+            dtInput.value = toLocalDatetimeInputValue(defaultTarget);
+        }
+        if (errBox) {
+            errBox.style.display = "none";
+            errBox.textContent = "";
+        }
+        modal.style.display = "flex";
+        if (window.lucide) window.lucide.createIcons();
+        if (nameInput) setTimeout(() => nameInput.focus(), 30);
+    }
+
+    async function submitTableReservationForm(e) {
+        if (e) e.preventDefault();
+        const tableSelect = document.getElementById("resvTableSelect");
+        const nameInput = document.getElementById("resvCustomerName");
+        const phoneInput = document.getElementById("resvCustomerPhone");
+        const dtInput = document.getElementById("resvDateTime");
+        const paxInput = document.getElementById("resvPartySize");
+        const notesInput = document.getElementById("resvNotes");
+        const errBox = document.getElementById("resvFormError");
+        const submitBtn = document.getElementById("btnSubmitReservation");
+        const showErr = (msg) => {
+            if (errBox) {
+                errBox.textContent = msg;
+                errBox.style.display = "block";
+            } else {
+                showToast(msg, 'error');
+            }
+        };
+
+        const tableName = String(tableSelect && tableSelect.value ? tableSelect.value : '').trim();
+        const customerName = String(nameInput && nameInput.value ? nameInput.value : '').trim();
+        const customerPhone = String(phoneInput && phoneInput.value ? phoneInput.value : '').trim();
+        const dtRaw = String(dtInput && dtInput.value ? dtInput.value : '').trim();
+        const partySize = parseInt((paxInput && paxInput.value) || '2', 10) || 2;
+        const notes = String(notesInput && notesInput.value ? notesInput.value : '').trim();
+
+        if (!tableName) return showErr("Please select a table.");
+        if (customerName.length < 2) return showErr("Please enter the customer's full name.");
+        const digits = customerPhone.replace(/\D/g, '');
+        if (digits.length < 10 || digits.length > 15) return showErr("Please enter a valid 10 to 15 digit customer phone number.");
+        const parsedMs = dtRaw ? new Date(dtRaw).getTime() : NaN;
+        if (!Number.isFinite(parsedMs)) return showErr("Please choose a valid reservation date and time.");
+        if (parsedMs < Date.now() - 2 * 60 * 1000) return showErr("Reservation time cannot be in the past.");
+
+        const reservationTimeIso = new Date(parsedMs).toISOString();
+        const storeName = getPOSStore();
+        if (errBox) errBox.style.display = "none";
+        if (submitBtn) {
+            submitBtn.disabled = true;
+            submitBtn.textContent = "Saving...";
+        }
+
+        try {
+            const res = await fetch(`${API_BASE}/api/pos/tables/reservations`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-store-name': storeName
+                },
+                body: JSON.stringify({
+                    tableName,
+                    customerName,
+                    customerPhone,
+                    reservationTime: reservationTimeIso,
+                    partySize,
+                    notes,
+                    store: storeName
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                return showErr((data && data.error) || `Reservation failed (${res.status})`);
+            }
+            if (data && data.reservation) {
+                posReservations = [...(posReservations || []).filter(r => r.id !== data.reservation.id), data.reservation];
+            }
+            const tbl = (posTables || []).find(t => t.store === storeName && String(t.name || '').toLowerCase() === tableName.toLowerCase());
+            if (tbl && (tbl.status || 'Available') === 'Available') tbl.status = 'Reserved';
+
+            const modal = document.getElementById("modalTableReservation");
+            if (modal) modal.style.display = "none";
+
+            renderTableDropdown();
+            renderTableFloorPlan();
+            updateOccupiedTablesBadges();
+            renderTablesScreen();
+            if (Array.isArray(data.dueAlerts) && data.dueAlerts.length > 0) {
+                data.dueAlerts.forEach(a => evaluateClientReservationAlerts(a));
+            } else {
+                evaluateClientReservationAlerts();
+            }
+            syncPosNotifications();
+            if (typeof syncStateFromServer === 'function') {
+                lastStateJson = '';
+                syncStateFromServer(true);
+            }
+            showToast(`Reserved ${tableName} for ${customerName} at ${formatShortResvTime(reservationTimeIso)}.`);
+        } catch (err) {
+            showErr((err && err.message) || "Network error saving reservation.");
+        } finally {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = "Confirm Reservation";
+            }
+        }
+    }
+
+    async function updateReservationStatusApi(resvId, nextStatus, { openBillingAfter = false } = {}) {
+        if (!resvId) return;
+        const targetResv = (posReservations || []).find(r => r.id === resvId);
+        try {
+            const res = await fetch(`${API_BASE}/api/pos/tables/reservations/${encodeURIComponent(resvId)}`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status: nextStatus })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                showToast((data && data.error) || `Update failed (${res.status})`, 'error');
+                return;
+            }
+            if (data && data.reservation) {
+                posReservations = (posReservations || []).map(r => (r.id === resvId ? data.reservation : r));
+            }
+            _cwDismissedReservationAlerts.add(resvId);
+            if (typeof syncStateFromServer === 'function') {
+                lastStateJson = '';
+                await syncStateFromServer(true);
+            }
+            renderTableDropdown();
+            renderTableFloorPlan();
+            updateOccupiedTablesBadges();
+            renderTablesScreen();
+            evaluateClientReservationAlerts();
+
+            if (openBillingAfter && targetResv && targetResv.tableName) {
+                window.openBillingForTable(targetResv.tableName);
+                const guestNameEl = document.getElementById("posCustomerName");
+                const guestPhoneEl = document.getElementById("posCustomerPhoneInput");
+                if (guestNameEl && !guestNameEl.value) guestNameEl.value = targetResv.customerName || '';
+                if (guestPhoneEl && !guestPhoneEl.value && targetResv.customerPhone && !String(targetResv.customerPhone).includes('*')) {
+                    guestPhoneEl.value = targetResv.customerPhone;
+                }
+                showToast(`Seated ${targetResv.customerName} at ${targetResv.tableName}.`);
+            } else {
+                showToast(`Reservation marked ${nextStatus}.`);
+            }
+        } catch (err) {
+            showToast((err && err.message) || "Failed to update reservation.", 'error');
+        }
+    }
+
+    window.openReserveTableModal = openReserveTableModal;
+
+    function handleDelegatedReservationAction(e) {
+        const btn = e.target && e.target.closest ? e.target.closest("[data-resv-action]") : null;
+        if (!btn) return;
+        const action = btn.getAttribute("data-resv-action");
+        const resvId = btn.getAttribute("data-resv-id") || "";
+        const tableName = btn.getAttribute("data-resv-table") || "";
+        if (action === "open-modal") {
+            openReserveTableModal(tableName);
+        } else if (action === "seat") {
+            updateReservationStatusApi(resvId, "Seated", { openBillingAfter: true });
+        } else if (action === "cancel") {
+            updateReservationStatusApi(resvId, "Cancelled");
+        } else if (action === "no-show") {
+            updateReservationStatusApi(resvId, "No-Show");
+        } else if (action === "dismiss-alert") {
+            if (resvId) _cwDismissedReservationAlerts.add(resvId);
+            renderReservationAlertBanner(getDueReservationsList());
+        } else if (action === "view-tables") {
+            navigateToScreen("tables");
+        }
+    }
+
     function bindGlobalPOSAndTableListeners() {
         const goToTablesBtn = document.getElementById("btnGoToTablesScreen");
         if (goToTablesBtn && !goToTablesBtn.dataset.listenerBound) {
@@ -12197,6 +12660,41 @@ function initApp() {
                 navigateToScreen("billing");
             });
         }
+
+        const openReserveBtn = document.getElementById("btnOpenReserveTableModal");
+        if (openReserveBtn && !openReserveBtn.dataset.listenerBound) {
+            openReserveBtn.dataset.listenerBound = "true";
+            openReserveBtn.addEventListener("click", () => openReserveTableModal());
+        }
+
+        const closeReserveBtn = document.getElementById("btnCloseReserveTableModal");
+        const cancelReserveBtn = document.getElementById("btnCancelReservationModal");
+        const hideReserveModal = () => {
+            const modal = document.getElementById("modalTableReservation");
+            if (modal) modal.style.display = "none";
+        };
+        if (closeReserveBtn && !closeReserveBtn.dataset.listenerBound) {
+            closeReserveBtn.dataset.listenerBound = "true";
+            closeReserveBtn.addEventListener("click", hideReserveModal);
+        }
+        if (cancelReserveBtn && !cancelReserveBtn.dataset.listenerBound) {
+            cancelReserveBtn.dataset.listenerBound = "true";
+            cancelReserveBtn.addEventListener("click", hideReserveModal);
+        }
+
+        const resvForm = document.getElementById("formTableReservation");
+        if (resvForm && !resvForm.dataset.listenerBound) {
+            resvForm.dataset.listenerBound = "true";
+            resvForm.addEventListener("submit", submitTableReservationForm);
+        }
+
+        ["tablesOverviewGrid", "tableReservationsList", "reservationAlertBanner"].forEach(containerId => {
+            const el = document.getElementById(containerId);
+            if (el && !el.dataset.resvDelegatedBound) {
+                el.dataset.resvDelegatedBound = "true";
+                el.addEventListener("click", handleDelegatedReservationAction);
+            }
+        });
 
         document.querySelectorAll(".tables-filter-btn").forEach(btn => {
             if (!btn.dataset.listenerBound) {
@@ -13725,36 +14223,104 @@ function initApp() {
         showToast(`Final Bill printed & saved to Live Sales Stream! ${ctx.tableName || 'Order'} is now unoccupied.`);
     };
 
+    function renderTableReservationsList(storeName) {
+        const listEl = document.getElementById("tableReservationsList");
+        if (!listEl) return;
+        const nowMs = Date.now();
+        const storeReservations = (posReservations || [])
+            .filter(r => r && r.status === 'Confirmed' && (!storeName || !r.store || r.store === storeName))
+            .sort((a, b) => Date.parse(a.reservationTime || '') - Date.parse(b.reservationTime || ''));
+
+        if (storeReservations.length === 0) {
+            listEl.innerHTML = `<div style="grid-column: 1 / -1; text-align:center; padding: 24px; background: var(--bg-card); border: 1px dashed var(--border); border-radius: 12px; color: var(--text-tertiary);">No upcoming table reservations. Click <strong>Reserve Table</strong> to book a table.</div>`;
+            return;
+        }
+
+        listEl.innerHTML = storeReservations.map(r => {
+            const resvMs = Date.parse(r.reservationTime || '');
+            const diffMin = Math.ceil((resvMs - nowMs) / 60000);
+            const isUrgent = diffMin <= 15 && diffMin >= -5;
+            const isPastGrace = diffMin < -5;
+            let countdownText = '';
+            if (diffMin <= 0 && diffMin >= -5) countdownText = 'Arriving Now • 15m Alert';
+            else if (isPastGrace) countdownText = `${Math.abs(diffMin)}m overdue`;
+            else if (diffMin <= 15) countdownText = `In ${diffMin} min • 15m Alert`;
+            else if (diffMin < 60) countdownText = `In ${diffMin} min`;
+            else {
+                const hrs = Math.floor(diffMin / 60);
+                const rem = diffMin % 60;
+                countdownText = rem > 0 ? `In ${hrs}h ${rem}m` : `In ${hrs}h`;
+            }
+
+            const formattedDateTime = Number.isFinite(resvMs)
+                ? new Date(resvMs).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+                : String(r.reservationTime || '');
+
+            return `
+                <div class="reservation-card ${isUrgent ? 'urgent' : ''}">
+                    <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px;">
+                        <div>
+                            <div style="font-weight:800; font-size:0.95rem; color:var(--text-primary);">${escapeHTML(r.customerName)}</div>
+                            <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:2px;">
+                                <strong>${escapeHTML(r.tableName)}</strong> &bull; ${escapeHTML(r.customerPhone || '')} &bull; ${Number(r.partySize || 2)} pax
+                            </div>
+                        </div>
+                        <span class="reservation-countdown-badge ${isUrgent ? 'urgent' : ''}">${escapeHTML(countdownText)}</span>
+                    </div>
+                    <div style="font-size:0.78rem; color:var(--text-secondary); display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                        <span>Time: <strong>${escapeHTML(formattedDateTime)}</strong></span>
+                        ${r.alert15Sent ? '<span style="font-size:0.7rem; color:#d97706; font-weight:700;">Reminder Sent</span>' : ''}
+                    </div>
+                    ${r.notes ? `<div style="font-size:0.75rem; color:var(--text-tertiary); font-style:italic;">Note: ${escapeHTML(r.notes)}</div>` : ''}
+                    <div style="display:flex; gap:8px; margin-top:4px; flex-wrap:wrap;">
+                        <button type="button" class="saas-btn saas-btn-primary" style="flex:1; padding:6px 10px; font-size:0.78rem; font-weight:700;" data-resv-action="seat" data-resv-id="${escapeHTML(r.id)}" data-resv-table="${escapeHTML(r.tableName)}">Seat &amp; Order</button>
+                        <button type="button" class="saas-btn saas-btn-secondary" style="padding:6px 10px; font-size:0.78rem; font-weight:600;" data-resv-action="no-show" data-resv-id="${escapeHTML(r.id)}">No-Show</button>
+                        <button type="button" class="saas-btn saas-btn-secondary" style="padding:6px 10px; font-size:0.78rem; font-weight:600; color:#dc2626;" data-resv-action="cancel" data-resv-id="${escapeHTML(r.id)}">Cancel</button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+
     function renderTablesScreen() {
         const grid = document.getElementById("tablesOverviewGrid");
         if (!grid) return;
+        bindGlobalPOSAndTableListeners();
 
         const storeName = getPOSStore();
         const storeTables = (posTables || []).filter(t => t.store === storeName);
         const { tableMap, nonTableOrders, totalActiveAmount } = getActiveOrdersGrouped(storeName);
 
         let occupiedCount = 0;
+        let reservedCount = 0;
         let availableCount = 0;
         storeTables.forEach(tbl => {
             const hasActive = tableMap.has(String(tbl.name).toLowerCase());
-            if (tbl.status === 'Occupied' || hasActive) occupiedCount++;
+            const isOccupied = tbl.status === 'Occupied' || hasActive;
+            const isReserved = !isOccupied && isTableCurrentlyReserved(tbl);
+            if (isOccupied) occupiedCount++;
+            else if (isReserved) reservedCount++;
             else availableCount++;
         });
 
         const elTotal = document.getElementById("tablesTotalCount");
         const elOcc = document.getElementById("tablesOccupiedCount");
+        const elResv = document.getElementById("tablesReservedCount");
         const elAvail = document.getElementById("tablesAvailableCount");
         const elAmt = document.getElementById("tablesActiveAmountTotal");
         if (elTotal) elTotal.textContent = String(storeTables.length);
         if (elOcc) elOcc.textContent = String(occupiedCount);
+        if (elResv) elResv.textContent = String(reservedCount);
         if (elAvail) elAvail.textContent = String(availableCount);
         if (elAmt) elAmt.textContent = `₹${totalActiveAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
         const visibleTables = storeTables.filter(tbl => {
             const hasActive = tableMap.has(String(tbl.name).toLowerCase());
             const isOccupied = tbl.status === 'Occupied' || hasActive;
+            const isReserved = !isOccupied && isTableCurrentlyReserved(tbl);
             if (tablesScreenFilter === 'occupied') return isOccupied;
-            if (tablesScreenFilter === 'available') return !isOccupied;
+            if (tablesScreenFilter === 'reserved') return isReserved;
+            if (tablesScreenFilter === 'available') return !isOccupied && !isReserved;
             return true;
         });
 
@@ -13765,23 +14331,65 @@ function initApp() {
                 const tKey = String(tbl.name).toLowerCase();
                 const ordersForTable = tableMap.get(tKey) || [];
                 const isOccupied = ordersForTable.length > 0 || tbl.status === 'Occupied';
-                const statusClass = isOccupied ? 'occupied' : 'available';
-                const statusText = isOccupied ? 'Occupied' : 'Available';
+                const confirmedResvs = getConfirmedReservationsForTable(tbl, storeName);
+                const nextResv = confirmedResvs[0] || null;
+                const isReserved = !isOccupied && isTableCurrentlyReserved(tbl);
+                const statusClass = isOccupied ? 'occupied' : (isReserved ? 'reserved' : 'available');
+                const statusText = isOccupied ? 'Occupied' : (isReserved ? 'Reserved' : 'Available');
+
+                if (!isOccupied && isReserved) {
+                    const resvMs = nextResv ? Date.parse(nextResv.reservationTime || '') : NaN;
+                    const diffMin = Number.isFinite(resvMs) ? Math.ceil((resvMs - Date.now()) / 60000) : null;
+                    const isUrgent = diffMin !== null && diffMin <= 15 && diffMin >= -5;
+                    const resvInfoHtml = nextResv
+                        ? `
+                            <div style="background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.3); border-radius: 8px; padding: 8px 10px; font-size: 0.78rem;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; font-weight:800; color:var(--text-primary);">
+                                    <span>${escapeHTML(nextResv.customerName)}</span>
+                                    <span style="color:${isUrgent ? '#dc2626' : '#d97706'};">${escapeHTML(formatShortResvTime(nextResv.reservationTime))}${diffMin !== null && diffMin <= 15 && diffMin >= -5 ? ` (${Math.max(0, diffMin)}m)` : ''}</span>
+                                </div>
+                                <div style="color:var(--text-secondary); margin-top:2px;">${escapeHTML(nextResv.customerPhone || '')} &bull; ${Number(nextResv.partySize || 2)} guests</div>
+                            </div>
+                        `
+                        : `<div style="font-size: 0.75rem; color: var(--text-tertiary); margin-top: 2px;">Table marked Reserved</div>`;
+
+                    return `
+                        <div class="table-mgmt-card reserved">
+                            <div class="table-mgmt-card-header">
+                                <div>
+                                    <div class="table-mgmt-title">${escapeHTML(tbl.name)}</div>
+                                    <div style="font-size: 0.75rem; color: #d97706; font-weight: 700; margin-top: 2px;">Upcoming Guest Booking</div>
+                                </div>
+                                <span class="table-status-pill reserved">${statusText}</span>
+                            </div>
+                            ${resvInfoHtml}
+                            <div class="table-mgmt-actions" style="margin-top: 6px;">
+                                ${nextResv
+                                    ? `<button type="button" class="saas-btn saas-btn-primary" style="flex:1; font-weight:700;" data-resv-action="seat" data-resv-id="${escapeHTML(nextResv.id)}" data-resv-table="${escapeHTML(tbl.name)}">Seat &amp; Order</button>
+                                       <button type="button" class="saas-btn saas-btn-secondary" style="font-weight:700; color:#dc2626;" data-resv-action="cancel" data-resv-id="${escapeHTML(nextResv.id)}">Cancel</button>`
+                                    : `<button type="button" class="saas-btn saas-btn-primary" style="flex:1; font-weight:700;" onclick="window.openBillingForTable('${tbl.name.replace(/'/g, "\\'")}')">Take Order</button>
+                                       <button type="button" class="saas-btn saas-btn-secondary" style="font-weight:700;" onclick="window.releaseOccupiedTable('${tbl.name.replace(/'/g, "\\'")}')">Free Table</button>`
+                                }
+                            </div>
+                        </div>
+                    `;
+                }
 
                 if (!isOccupied) {
                     return `
                         <div class="table-mgmt-card available">
                             <div class="table-mgmt-card-header">
                                 <div>
-                                    <div class="table-mgmt-title">${tbl.name}</div>
+                                    <div class="table-mgmt-title">${escapeHTML(tbl.name)}</div>
                                     <div style="font-size: 0.75rem; color: var(--text-tertiary); margin-top: 2px;">Ready for guests</div>
                                 </div>
                                 <span class="table-status-pill available">${statusText}</span>
                             </div>
                             <div class="table-mgmt-actions" style="margin-top: 8px;">
-                                <button type="button" class="saas-btn saas-btn-primary" style="width: 100%; font-weight: 700;" onclick="window.openBillingForTable('${tbl.name.replace(/'/g, "\\'")}')">
+                                <button type="button" class="saas-btn saas-btn-primary" style="flex:1; font-weight: 700;" onclick="window.openBillingForTable('${tbl.name.replace(/'/g, "\\'")}')">
                                     <i data-lucide="plus" style="width:14px; height:14px;"></i> Take Order
                                 </button>
+                                <button type="button" class="saas-btn saas-btn-secondary" style="font-weight: 700; border-color:#f59e0b; color:#d97706;" data-resv-action="open-modal" data-resv-table="${escapeHTML(tbl.name)}">Reserve</button>
                             </div>
                         </div>
                     `;
@@ -13792,8 +14400,8 @@ function initApp() {
                         <div class="table-mgmt-card occupied">
                             <div class="table-mgmt-card-header">
                                 <div>
-                                    <div class="table-mgmt-title">${tbl.name}</div>
-                                    <div style="font-size: 0.75rem; color: var(--text-tertiary); margin-top: 2px;">Marked Occupied (0 saved orders)</div>
+                                    <div class="table-mgmt-title">${escapeHTML(tbl.name)}</div>
+                                    <div style="font-size: 0.75rem; color: var(--text-tertiary); margin-top: 2px;">Marked Occupied (0 saved orders)${nextResv ? ' • Next Resv ' + escapeHTML(formatShortResvTime(nextResv.reservationTime)) : ''}</div>
                                 </div>
                                 <span class="table-status-pill occupied">${statusText}</span>
                             </div>
@@ -13861,6 +14469,8 @@ function initApp() {
                 `;
             }).join('');
         }
+
+        renderTableReservationsList(storeName);
 
         const nonTableSection = document.getElementById("activeNonTableOrdersSection");
         const nonTableGrid = document.getElementById("activeNonTableOrdersGrid");
@@ -17168,6 +17778,7 @@ function initApp() {
                         }
                         ensureSocketConnected();
                         syncStateFromServer(true);
+                        syncPosNotifications();
                         return true;
                     }
                 }

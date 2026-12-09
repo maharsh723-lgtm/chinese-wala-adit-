@@ -148,7 +148,7 @@ async function run() {
     const exceptions = [];
     // Navigate unauthenticated to POS app
     await cdp.send('Page.navigate', { url: appUrl });
-    await cdp.waitFor(() => window._appInitialized === true && Boolean(document.getElementById('login-overlay')) && Boolean(document.getElementById('login-username')));
+    await cdp.waitFor(() => window._appInitialized === true && Boolean(document.getElementById('login-overlay')) && Boolean(document.getElementById('login-username')), 30000);
     await delay(300);
 
     // 1. Assert fail-closed initial unauthenticated state

@@ -273,7 +273,7 @@
                     <!-- Notifications -->
                     <div class="header-btn" id="notificationsTriggerBtn" style="position: relative;" title="Notifications Center">
                         <i data-lucide="bell" style="width: 18px; height: 18px;"></i>
-                        <span class="header-btn-badge" style="position: absolute; top: 2px; right: 2px; width: 6px; height: 6px; background: red; border-radius: 50%;"></span>
+                        <span class="header-btn-badge" id="navNotifBadge" style="position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; background: #ef4444; color: #fff; font-size: 0.65rem; font-weight: 800; border-radius: 9999px; display: none; align-items: center; justify-content: center;">0</span>
                     </div>
 
                     <!-- User badge -->
@@ -289,6 +289,7 @@
 
             <!-- Main Panel containing screens -->
             <main class="main-panel">
+                <div id="reservationAlertBanner" class="reservation-alert-banner" style="display: none;" role="alert" aria-live="assertive"></div>
 
                 <!-- SCREEN 1: DASHBOARD -->
                 <div class="app-screen active" id="screen-dashboard">
@@ -2854,8 +2855,12 @@
                             <div class="tables-filter-pills" style="display:flex; gap:6px; background:var(--bg-card); padding:4px; border:1px solid var(--border); border-radius:8px;">
                                 <button type="button" class="saas-btn tables-filter-btn active" data-table-filter="all" style="padding:5px 12px; font-size:0.78rem; font-weight:700;">All Tables</button>
                                 <button type="button" class="saas-btn tables-filter-btn" data-table-filter="occupied" style="padding:5px 12px; font-size:0.78rem; font-weight:700;">Occupied</button>
+                                <button type="button" class="saas-btn tables-filter-btn" data-table-filter="reserved" style="padding:5px 12px; font-size:0.78rem; font-weight:700;">Reserved</button>
                                 <button type="button" class="saas-btn tables-filter-btn" data-table-filter="available" style="padding:5px 12px; font-size:0.78rem; font-weight:700;">Available</button>
                             </div>
+                            <button type="button" class="saas-btn saas-btn-secondary" id="btnOpenReserveTableModal" style="padding:7px 14px; font-size:0.82rem; font-weight:700; display:inline-flex; align-items:center; gap:6px; border:1px solid #f59e0b; color:#d97706;">
+                                <i data-lucide="calendar-clock" style="width:15px; height:15px;"></i> Reserve Table
+                            </button>
                             <button type="button" class="saas-btn saas-btn-primary" id="btnTablesGoToBilling" style="padding:7px 14px; font-size:0.82rem; font-weight:700; display:inline-flex; align-items:center; gap:6px;">
                                 <i data-lucide="plus-circle" style="width:15px; height:15px;"></i> New Order (Billing)
                             </button>
@@ -2878,6 +2883,13 @@
                             </div>
                             <div class="kpi-value" style="color:#ef4444;" id="tablesOccupiedCount">0</div>
                         </div>
+                        <div class="kpi-card" style="border-left: 4px solid #f59e0b;">
+                            <div class="kpi-header">
+                                <span>Reserved Tables</span>
+                                <i data-lucide="calendar-clock" style="color: #f59e0b;"></i>
+                            </div>
+                            <div class="kpi-value" style="color:#d97706;" id="tablesReservedCount">0</div>
+                        </div>
                         <div class="kpi-card" style="border-left: 4px solid #10b981;">
                             <div class="kpi-header">
                                 <span>Available Tables</span>
@@ -2897,6 +2909,20 @@
                     <!-- Tables Grid -->
                     <div id="tablesOverviewGrid" class="tables-grid-overview">
                         <!-- Populated dynamically by JS -->
+                    </div>
+
+                    <!-- Upcoming Table Reservations -->
+                    <div id="tableReservationsSection" style="margin-top: 24px;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom: 12px; gap: 8px; flex-wrap: wrap;">
+                            <h3 style="font-weight:800; font-size:1rem; color:var(--text-primary); display:flex; align-items:center; gap:8px;">
+                                <i data-lucide="calendar-clock" style="width:18px; height:18px; color:#f59e0b;"></i>
+                                Upcoming Table Reservations
+                            </h3>
+                            <span style="font-size:0.78rem; color:var(--text-tertiary); font-weight:600;">Automatic staff reminder fires 15 minutes before reservation time</span>
+                        </div>
+                        <div id="tableReservationsList" class="reservation-list-grid">
+                            <!-- Populated dynamically by JS -->
+                        </div>
                     </div>
 
                     <!-- Saved Non-Table Orders (Takeaway / Delivery awaiting Final Bill) -->
@@ -6842,6 +6868,57 @@
             <div class="modal-footer" style="margin-top: 10px;">
                 <button type="button" class="saas-btn saas-btn-secondary" style="width: 100%;" onclick="document.getElementById('modalPOSSelectPayment').style.display='none'">Cancel</button>
             </div>
+        </div>
+    </div>
+
+    <!-- TABLE RESERVATION MODAL -->
+    <div class="modal-overlay" id="modalTableReservation" style="z-index: 10010; display: none; align-items: center; justify-content: center;">
+        <div class="modal-content" style="max-width: 460px; width: 95%;">
+            <div class="modal-header">
+                <h3 style="display:flex; align-items:center; gap:8px; margin:0;">
+                    <i data-lucide="calendar-clock" style="width:18px; height:18px; color:#f59e0b;"></i>
+                    Reserve Table
+                </h3>
+                <button type="button" class="modal-close" id="btnCloseReserveTableModal" aria-label="Close reservation dialog" style="background:none; border:none; cursor:pointer;">
+                    <i data-lucide="x"></i>
+                </button>
+            </div>
+            <form id="formTableReservation" novalidate>
+                <div class="modal-body" style="padding: 18px 20px; display:flex; flex-direction:column; gap:12px;">
+                    <div>
+                        <label for="resvTableSelect" class="saas-form-label">Select Table</label>
+                        <select id="resvTableSelect" class="saas-form-input" required></select>
+                    </div>
+                    <div>
+                        <label for="resvCustomerName" class="saas-form-label">Customer Name *</label>
+                        <input type="text" id="resvCustomerName" class="saas-form-input" placeholder="e.g. Aarav Patel" maxlength="80" required />
+                    </div>
+                    <div style="display:grid; grid-template-columns: 1.5fr 1fr; gap:10px;">
+                        <div>
+                            <label for="resvCustomerPhone" class="saas-form-label">Customer Phone Number *</label>
+                            <input type="tel" id="resvCustomerPhone" class="saas-form-input" placeholder="10-digit mobile number" maxlength="20" required />
+                        </div>
+                        <div>
+                            <label for="resvPartySize" class="saas-form-label">Guests (Pax)</label>
+                            <input type="number" id="resvPartySize" class="saas-form-input" min="1" max="30" value="2" />
+                        </div>
+                    </div>
+                    <div>
+                        <label for="resvDateTime" class="saas-form-label">Reservation Date &amp; Time *</label>
+                        <input type="datetime-local" id="resvDateTime" class="saas-form-input" required />
+                        <div style="font-size:0.72rem; color:var(--text-tertiary); margin-top:4px;">Staff will automatically receive a reminder 15 minutes before arrival time.</div>
+                    </div>
+                    <div>
+                        <label for="resvNotes" class="saas-form-label">Special Notes (Optional)</label>
+                        <input type="text" id="resvNotes" class="saas-form-input" placeholder="Birthday, window seat, high chair, etc." maxlength="300" />
+                    </div>
+                    <div id="resvFormError" style="display:none; padding:8px 12px; border-radius:8px; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.35); color:#dc2626; font-size:0.82rem; font-weight:600;"></div>
+                </div>
+                <div class="modal-footer" style="display:flex; gap:10px; justify-content:flex-end; padding: 12px 20px 18px;">
+                    <button type="button" class="saas-btn saas-btn-secondary" id="btnCancelReservationModal">Cancel</button>
+                    <button type="submit" class="saas-btn saas-btn-primary" id="btnSubmitReservation">Confirm Reservation</button>
+                </div>
+            </form>
         </div>
     </div>
 

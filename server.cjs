@@ -33,6 +33,14 @@ const {
   validateWastageInput
 } = require('./lib/security/financeValidator.js');
 const {
+  formatReservationLocalTime,
+  hasReservationConflict,
+  isReservationAlertDue,
+  maskReservationPhone,
+  sanitizeReservationRow,
+  validateTableReservationInput
+} = require('./lib/security/reservationValidator.js');
+const {
   ORG_WIDE_ELIGIBLE_ROLES,
   PERMISSIONS,
   authorize,
@@ -176,6 +184,11 @@ const io = {
       _ioServer.to(`perm:${s}:${PERMISSIONS.KDS_READ}`).except(`perm:${s}:${PERMISSIONS.ORDER_READ}`).emit(event, kdsPayload);
       return;
     }
+    if (event === 'reservation_alert_15m') {
+      const s = store || 'ADIT CAMPUS';
+      _ioServer.to(`perm:${s}:${PERMISSIONS.TABLE_READ}`).to(`perm:All:${PERMISSIONS.TABLE_READ}`).emit(event, payload);
+      return;
+    }
     if (event === 'kot_update' || event === 'table_update' || event === 'delivery_order_update' || event === 'order_verified' || event === 'order_rejected') {
       if (store) {
         _ioServer.to(`branch:${store}`).to('branch:All').emit(event, payload);
@@ -187,16 +200,92 @@ const io = {
     _ioServer.to('branch:All').emit(event, payload);
   }
 };
+function syncTableStatusAfterFreeLocal(tableName, store) {
+  if (!tableName || !store) return 'Available';
+  try {
+    const activeOrd = db
+      .prepare("SELECT COUNT(*) as cnt FROM pos_orders WHERE status = 'Active' AND lower(tableName) = lower(?) AND store = ?")
+      .get(tableName, store);
+    if (activeOrd && Number(activeOrd.cnt || 0) > 0) {
+      db.prepare("UPDATE pos_tables SET status = 'Occupied' WHERE lower(name) = lower(?) AND store = ?").run(tableName, store);
+      return 'Occupied';
+    }
+    const cutoffIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const upcomingResv = db
+      .prepare("SELECT COUNT(*) as cnt FROM table_reservations WHERE status = 'Confirmed' AND lower(tableName) = lower(?) AND store = ? AND reservationTime >= ?")
+      .get(tableName, store, cutoffIso);
+    const nextStatus = upcomingResv && Number(upcomingResv.cnt || 0) > 0 ? 'Reserved' : 'Available';
+    db.prepare('UPDATE pos_tables SET status = ? WHERE lower(name) = lower(?) AND store = ?').run(nextStatus, tableName, store);
+    return nextStatus;
+  } catch {
+    return 'Available';
+  }
+}
+
+function processDueReservationAlertsLocal(storeFilter = null, nowMs = Date.now()) {
+  const triggered = [];
+  try {
+    const rows = storeFilter && storeFilter !== 'All'
+      ? db.prepare("SELECT * FROM table_reservations WHERE status = 'Confirmed' AND alert15Sent = 0 AND store = ?").all(storeFilter)
+      : db.prepare("SELECT * FROM table_reservations WHERE status = 'Confirmed' AND alert15Sent = 0").all();
+    const nowIso = new Date(nowMs).toISOString();
+    for (const row of rows) {
+      const check = isReservationAlertDue(row, nowMs);
+      if (!check.due) continue;
+      const upd = db
+        .prepare('UPDATE table_reservations SET alert15Sent = 1, alert15SentAt = ?, updatedAt = ? WHERE id = ? AND alert15Sent = 0')
+        .run(nowIso, nowIso, row.id);
+      if (!upd || Number(upd.changes || 0) !== 1) continue;
+      const minsText = check.minutesLeft <= 1 ? 'starting now' : `in ${check.minutesLeft} min`;
+      const formattedTime = formatReservationLocalTime(row.reservationTime);
+      const maskedPhone = maskReservationPhone(row.customerPhone, false);
+      const title = `Table Reservation Alert (${row.tableName})`;
+      const message = `${row.customerName} (${maskedPhone}) reserved ${row.tableName} for ${formattedTime} (${minsText}, ${Number(row.partySize || 2)} pax).`;
+      db.prepare('INSERT INTO notifications (id, title, message, timestamp, role, store, isRead) VALUES (?, ?, ?, ?, ?, ?, 0)').run(
+        `notif-resv-${crypto.randomUUID()}`,
+        title,
+        message,
+        nowIso,
+        'employee',
+        row.store
+      );
+      const alertObj = {
+        id: row.id,
+        tableName: row.tableName,
+        store: row.store,
+        customerName: row.customerName,
+        customerPhone: maskedPhone,
+        reservationTime: row.reservationTime,
+        partySize: Number(row.partySize || 2),
+        minutesLeft: check.minutesLeft,
+        title,
+        message,
+        alert15SentAt: nowIso
+      };
+      triggered.push(alertObj);
+      io.emit('reservation_alert_15m', alertObj);
+      io.emit('table_update', { store: row.store });
+    }
+  } catch {}
+  return triggered;
+}
+
 let _readyPromise = null;
 function ensureServerReady() {
   if (!_readyPromise) {
     _readyPromise = Promise.resolve(dbReady).then(() => {
       syncInventoryCostsFromRecipes();
+      try { processDueReservationAlertsLocal(); } catch {}
     });
   }
   return _readyPromise;
 }
 app.use((req, res, next) => ensureServerReady().then(() => next()).catch(next));
+setInterval(() => {
+  try {
+    if (_readyPromise) processDueReservationAlertsLocal();
+  } catch {}
+}, 30000).unref();
 
 // Enable HTTP GZIP response compression for fast data transfer
 app.use(compression());
@@ -362,6 +451,8 @@ const LOCAL_STATE_VERSION_SQL = `
     (SELECT COUNT(*) FROM employees) || ':' ||
     (SELECT COALESCE(SUM(loyaltyPoints), 0) FROM pos_customers) || ':' ||
     (SELECT COUNT(*) FROM pos_tables WHERE status != 'Available') || ':' ||
+    (SELECT COUNT(*) FROM table_reservations) || ':' ||
+    (SELECT COALESCE(MAX(updatedAt), '') FROM table_reservations) || ':' ||
     (SELECT COUNT(*) FROM recipes) || ':' ||
     (SELECT COUNT(*) FROM wastage) || ':' ||
     (SELECT COUNT(*) FROM checklists) || ':' ||
@@ -411,6 +502,9 @@ app.get('/api/state', authenticateToken, (req, res) => {
     const canReadRecipes = hasPermission(req.user, PERMISSIONS.RECIPE_READ);
     const canReadAudit = hasPermission(req.user, PERMISSIONS.AUDIT_READ);
     const canReadTables = hasPermission(req.user, PERMISSIONS.TABLE_READ);
+    if (canReadTables) {
+      try { processDueReservationAlertsLocal(auth.store); } catch {}
+    }
     const canApproveLeave = hasPermission(req.user, PERMISSIONS.STAFF_LEAVE_APPROVE) || hasPermission(req.user, PERMISSIONS.STAFF_WRITE);
 
     // 1. Employees (explicit column allowlist — never query or serialize password)
@@ -478,6 +572,12 @@ app.get('/api/state', authenticateToken, (req, res) => {
       : [];
     const posTables = canReadTables
       ? filterRowsByUserBranch(db.prepare('SELECT * FROM pos_tables').all(), req.user, 'store')
+      : [];
+    const tableReservationsRaw = canReadTables
+      ? filterRowsByUserBranch(db.prepare('SELECT * FROM table_reservations ORDER BY reservationTime ASC').all(), req.user, 'store')
+      : [];
+    const tableReservations = canReadTables
+      ? tableReservationsRaw.map((r) => sanitizeReservationRow(r, canViewFullCustomerPii)).filter(Boolean)
       : [];
     const posCoupons = canReadOrders ? db.prepare('SELECT * FROM pos_coupons').all() : [];
     const posOrders = canReadOrders
@@ -563,6 +663,7 @@ app.get('/api/state', authenticateToken, (req, res) => {
       posModifiers,
       posCustomers,
       posTables,
+      tableReservations,
       posCoupons,
       posKitchenOrders: posKitchenOrders.map(k => ({ ...k, items: k.items ? JSON.parse(k.items) : [] })),
       posOrders,
@@ -4025,8 +4126,13 @@ app.get('/api/pos/requisitions/:id/pdf', authenticateToken, async (req, res) => 
 
 app.get('/api/pos/notifications', authenticateToken, (req, res) => {
   try {
-    const auth = requirePerm(req, res, PERMISSIONS.ORDER_READ, (req.query && req.query.store) || null);
+    const canReadOrders = hasPermission(req.user, PERMISSIONS.ORDER_READ);
+    const canReadTables = hasPermission(req.user, PERMISSIONS.TABLE_READ);
+    const auth = requirePerm(req, res, canReadOrders ? PERMISSIONS.ORDER_READ : PERMISSIONS.TABLE_READ, (req.query && req.query.store) || null);
     if (!auth) return;
+    if (canReadTables) {
+      try { processDueReservationAlertsLocal(auth.store); } catch {}
+    }
     const legacyRole = auth.roleKey === 'owner' || auth.roleKey === 'super_admin' ? 'owner' : 'bm';
     const items = auth.store === 'All'
       ? db.prepare(`
@@ -4049,7 +4155,8 @@ app.get('/api/pos/notifications', authenticateToken, (req, res) => {
 
 app.post('/api/pos/notifications/read', authenticateToken, (req, res) => {
   try {
-    const auth = requirePerm(req, res, PERMISSIONS.ORDER_READ);
+    const canReadOrders = hasPermission(req.user, PERMISSIONS.ORDER_READ);
+    const auth = requirePerm(req, res, canReadOrders ? PERMISSIONS.ORDER_READ : PERMISSIONS.TABLE_READ);
     if (!auth) return;
     const legacyRole = auth.roleKey === 'owner' || auth.roleKey === 'super_admin' ? 'owner' : 'bm';
     if (auth.store === 'All') {
@@ -4058,8 +4165,8 @@ app.post('/api/pos/notifications/read', authenticateToken, (req, res) => {
       db.prepare(`
         UPDATE notifications
         SET isRead = 1
-        WHERE ((role = ? OR role = ?) AND store = ?) OR role = 'all'
-      `).run(auth.roleKey, legacyRole, auth.store);
+        WHERE ((role = ? OR role = ?) AND store = ?) OR role = 'all' OR (role = 'employee' AND (store IS NULL OR store = ?))
+      `).run(auth.roleKey, legacyRole, auth.store, auth.store);
     }
     res.json({ success: true });
   } catch (err) {
@@ -5945,6 +6052,267 @@ app.put('/api/pos/tables/merge', authenticateToken, (req, res) => {
   }
 });
 
+// === TABLE RESERVATIONS (15-Minute Prior Alert + Branch-Scoped PII Control) ===
+app.get('/api/pos/tables/reservations', authenticateToken, (req, res) => {
+  try {
+    const auth = requirePerm(req, res, PERMISSIONS.TABLE_READ, (req.query && req.query.store) || null);
+    if (!auth) return;
+    const canViewFullPii = hasPermission(req.user, PERMISSIONS.CUSTOMER_PII_FULL);
+    const dueAlerts = processDueReservationAlertsLocal(auth.store);
+    const storeFilter = auth.store === 'All' ? ((req.query && req.query.store) || null) : auth.store;
+    const rows = storeFilter && storeFilter !== 'All'
+      ? db.prepare('SELECT * FROM table_reservations WHERE store = ? ORDER BY reservationTime ASC').all(storeFilter)
+      : db.prepare('SELECT * FROM table_reservations ORDER BY reservationTime ASC').all();
+    const reservations = rows.map((r) => sanitizeReservationRow(r, canViewFullPii)).filter(Boolean);
+    res.json({ reservations, dueAlerts, serverTime: new Date().toISOString() });
+  } catch (err) {
+    console.error('Error loading reservations:', err);
+    res.status(500).json({ error: 'Failed to load table reservations.' });
+  }
+});
+
+app.post('/api/pos/tables/reservations', authenticateToken, async (req, res) => {
+  try {
+    const requestedStore = (req.body && req.body.store) || req.headers['x-store-name'] || null;
+    const auth = requirePerm(req, res, PERMISSIONS.TABLE_MANAGE, requestedStore);
+    if (!auth) return;
+    const store = auth.store === 'All' ? (requestedStore || 'ADIT CAMPUS') : auth.store;
+
+    const branchTables = db.prepare('SELECT id, name, status FROM pos_tables WHERE store = ?').all(store);
+    const validTableNames = branchTables.map((t) => t.name);
+    const val = validateTableReservationInput({ body: req.body || {}, validTableNames });
+    if (!val.ok) {
+      return res.status(val.status || 400).json({ error: val.error });
+    }
+
+    const { tableName, customerName, customerPhone, reservationTime, reservationMs, partySize, notes } = val.data;
+    const existingResvs = db
+      .prepare("SELECT id, tableName, reservationTime, status FROM table_reservations WHERE store = ? AND status = 'Confirmed'")
+      .all(store);
+    const conflict = hasReservationConflict({ existingReservations: existingResvs, tableName, reservationMs });
+    if (conflict) {
+      return res.status(409).json({
+        error: `Table ${tableName} already has a confirmed reservation near that time.`
+      });
+    }
+
+    const matchedTable = branchTables.find((t) => String(t.name || '').toLowerCase() === tableName.toLowerCase());
+    const nowIso = new Date().toISOString();
+    const resvId = `resv-${crypto.randomUUID()}`;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`
+        INSERT INTO table_reservations (
+          id, tableId, tableName, store, customerName, customerPhone, reservationTime, partySize, notes, status, alert15Sent, createdBy, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Confirmed', 0, ?, ?, ?)
+      `).run(
+        resvId,
+        matchedTable ? matchedTable.id : null,
+        tableName,
+        store,
+        customerName,
+        customerPhone,
+        reservationTime,
+        partySize,
+        notes,
+        req.user.id,
+        nowIso,
+        nowIso
+      );
+
+      if (matchedTable && String(matchedTable.status || 'Available') === 'Available') {
+        db.prepare("UPDATE pos_tables SET status = 'Reserved' WHERE lower(name) = lower(?) AND store = ? AND status = 'Available'").run(tableName, store);
+      }
+      db.exec('COMMIT');
+    } catch (txErr) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw txErr;
+    }
+
+    await appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      userId: req.user.id,
+      role: auth.roleKey,
+      branch: store,
+      action: 'TABLE_RESERVATION_CREATE',
+      resourceType: 'table_reservation',
+      resourceId: resvId,
+      result: 'ALLOW',
+      details: { tableName, reservationTime, partySize },
+      ip: resolveClientIp(req)
+    });
+
+    const dueAlerts = processDueReservationAlertsLocal(store);
+    const io = req.app.get('io');
+    if (io) io.emit('table_update', { store });
+
+    const saved = db.prepare('SELECT * FROM table_reservations WHERE id = ?').get(resvId);
+    const canViewFullPii = hasPermission(req.user, PERMISSIONS.CUSTOMER_PII_FULL);
+    res.status(201).json({
+      success: true,
+      reservation: sanitizeReservationRow(saved, canViewFullPii),
+      dueAlerts
+    });
+  } catch (err) {
+    console.error('Error creating reservation:', err);
+    res.status(500).json({ error: 'Failed to create table reservation.' });
+  }
+});
+
+app.put('/api/pos/tables/reservations/:id', authenticateToken, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM table_reservations WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Reservation not found.' });
+    const auth = requirePerm(req, res, PERMISSIONS.TABLE_MANAGE, existing.store);
+    if (!auth) return;
+
+    const store = existing.store;
+    const requestedStatus = req.body && req.body.status ? String(req.body.status).trim() : existing.status;
+    if (!['Confirmed', 'Seated', 'Cancelled', 'No-Show', 'Completed'].includes(requestedStatus)) {
+      return res.status(400).json({ error: 'Invalid reservation status.' });
+    }
+
+    let nextTableName = existing.tableName;
+    let nextCustomerName = existing.customerName;
+    let nextCustomerPhone = existing.customerPhone;
+    let nextTime = existing.reservationTime;
+    let nextPartySize = Number(existing.partySize || 2);
+    let nextNotes = existing.notes || '';
+    let nextAlertSent = Number(existing.alert15Sent || 0);
+    let nextAlertSentAt = existing.alert15SentAt || null;
+
+    if (
+      req.body &&
+      (req.body.tableName ||
+        req.body.customerName ||
+        req.body.customerPhone ||
+        req.body.reservationTime ||
+        req.body.partySize !== undefined ||
+        req.body.notes !== undefined)
+    ) {
+      const branchTables = db.prepare('SELECT name FROM pos_tables WHERE store = ?').all(store);
+      const val = validateTableReservationInput({
+        body: {
+          tableName: req.body.tableName !== undefined ? req.body.tableName : existing.tableName,
+          customerName: req.body.customerName !== undefined ? req.body.customerName : existing.customerName,
+          customerPhone: req.body.customerPhone !== undefined ? req.body.customerPhone : existing.customerPhone,
+          reservationTime: req.body.reservationTime !== undefined ? req.body.reservationTime : existing.reservationTime,
+          partySize: req.body.partySize !== undefined ? req.body.partySize : existing.partySize,
+          notes: req.body.notes !== undefined ? req.body.notes : existing.notes
+        },
+        validTableNames: branchTables.map((t) => t.name),
+        allowPastEdit: requestedStatus !== 'Confirmed' || req.body.reservationTime === undefined
+      });
+      if (!val.ok) return res.status(val.status || 400).json({ error: val.error });
+      if (requestedStatus === 'Confirmed') {
+        const existingResvs = db
+          .prepare("SELECT id, tableName, reservationTime, status FROM table_reservations WHERE store = ? AND status = 'Confirmed'")
+          .all(store);
+        const conflict = hasReservationConflict({
+          existingReservations: existingResvs,
+          tableName: val.data.tableName,
+          reservationMs: val.data.reservationMs,
+          excludeReservationId: id
+        });
+        if (conflict) {
+          return res.status(409).json({ error: `Table ${val.data.tableName} already has a confirmed reservation near that time.` });
+        }
+      }
+      if (val.data.reservationTime !== existing.reservationTime && val.data.reservationMs - Date.now() > 15 * 60 * 1000) {
+        nextAlertSent = 0;
+        nextAlertSentAt = null;
+      }
+      nextTableName = val.data.tableName;
+      nextCustomerName = val.data.customerName;
+      nextCustomerPhone = val.data.customerPhone;
+      nextTime = val.data.reservationTime;
+      nextPartySize = val.data.partySize;
+      nextNotes = val.data.notes;
+    }
+
+    const nowIso = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`
+        UPDATE table_reservations
+        SET tableName = ?, customerName = ?, customerPhone = ?, reservationTime = ?, partySize = ?, notes = ?, status = ?, alert15Sent = ?, alert15SentAt = ?, updatedAt = ?
+        WHERE id = ?
+      `).run(nextTableName, nextCustomerName, nextCustomerPhone, nextTime, nextPartySize, nextNotes, requestedStatus, nextAlertSent, nextAlertSentAt, nowIso, id);
+
+      if (requestedStatus === 'Seated') {
+        db.prepare("UPDATE pos_tables SET status = 'Occupied' WHERE lower(name) = lower(?) AND store = ?").run(nextTableName, store);
+      } else if (requestedStatus === 'Cancelled' || requestedStatus === 'No-Show' || requestedStatus === 'Completed') {
+        syncTableStatusAfterFreeLocal(existing.tableName, store);
+      } else if (requestedStatus === 'Confirmed') {
+        if (existing.tableName.toLowerCase() !== nextTableName.toLowerCase()) {
+          syncTableStatusAfterFreeLocal(existing.tableName, store);
+        }
+        db.prepare("UPDATE pos_tables SET status = 'Reserved' WHERE lower(name) = lower(?) AND store = ? AND status = 'Available'").run(nextTableName, store);
+      }
+      db.exec('COMMIT');
+    } catch (txErr) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw txErr;
+    }
+
+    await appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      userId: req.user.id,
+      role: auth.roleKey,
+      branch: store,
+      action: 'TABLE_RESERVATION_UPDATE',
+      resourceType: 'table_reservation',
+      resourceId: id,
+      result: 'ALLOW',
+      details: { tableName: nextTableName, status: requestedStatus, reservationTime: nextTime },
+      ip: resolveClientIp(req)
+    });
+
+    const io = req.app.get('io');
+    if (io) io.emit('table_update', { store });
+    const updated = db.prepare('SELECT * FROM table_reservations WHERE id = ?').get(id);
+    const canViewFullPii = hasPermission(req.user, PERMISSIONS.CUSTOMER_PII_FULL);
+    res.json({ success: true, reservation: sanitizeReservationRow(updated, canViewFullPii) });
+  } catch (err) {
+    console.error('Error updating reservation:', err);
+    res.status(500).json({ error: 'Failed to update table reservation.' });
+  }
+});
+
+app.delete('/api/pos/tables/reservations/:id', authenticateToken, async (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM table_reservations WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Reservation not found.' });
+    const auth = requirePerm(req, res, PERMISSIONS.TABLE_MANAGE, existing.store);
+    if (!auth) return;
+
+    db.prepare('DELETE FROM table_reservations WHERE id = ?').run(id);
+    syncTableStatusAfterFreeLocal(existing.tableName, existing.store);
+    await appendSecurityAudit({
+      dbAdapter: sqliteDbAdapter,
+      userId: req.user.id,
+      role: auth.roleKey,
+      branch: existing.store,
+      action: 'TABLE_RESERVATION_DELETE',
+      resourceType: 'table_reservation',
+      resourceId: id,
+      result: 'ALLOW',
+      details: { tableName: existing.tableName, reservationTime: existing.reservationTime },
+      ip: resolveClientIp(req)
+    });
+
+    const io = req.app.get('io');
+    if (io) io.emit('table_update', { store: existing.store });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error deleting reservation:', err);
+    res.status(500).json({ error: 'Failed to delete table reservation.' });
+  }
+});
+
 // Shared helper to sync finalized POS order items into product_sales ledger
 function syncOrderItemsToProductSales(store, dateStr, items) {
   (items || []).forEach((item, idx) => {
@@ -6088,9 +6456,6 @@ app.post('/api/pos/tables/finalize', authenticateToken, async (req, res) => {
       });
 
       const resolvedTable = tableName || (activeOrders[0] && activeOrders[0].tableName) || null;
-      if (resolvedTable) {
-        db.prepare("UPDATE pos_tables SET status = 'Available' WHERE lower(name) = lower(?) AND store = ?").run(resolvedTable, store);
-      }
 
       db.prepare(`
         INSERT INTO pos_audit_logs (id, timestamp, action, userId, userName, details, store)
@@ -6104,6 +6469,9 @@ app.post('/api/pos/tables/finalize', authenticateToken, async (req, res) => {
         store
       );
       db.exec('COMMIT');
+      if (resolvedTable) {
+        syncTableStatusAfterFreeLocal(resolvedTable, store);
+      }
     } catch (txErr) {
       try { db.exec('ROLLBACK'); } catch (rbErr) {}
       throw txErr;
@@ -6158,10 +6526,10 @@ app.post('/api/pos/tables/release', authenticateToken, (req, res) => {
   const store = auth.store === 'All' ? (requestedStore || 'ADIT CAMPUS') : auth.store;
   if (!tableName) return res.status(400).json({ error: 'tableName is required' });
   try {
-    db.prepare("UPDATE pos_tables SET status = 'Available' WHERE lower(name) = lower(?) AND store = ?").run(tableName, store);
+    const nextStatus = syncTableStatusAfterFreeLocal(tableName, store);
     const io = req.app.get('io');
     if (io) io.emit('table_update', { store });
-    res.json({ success: true, tableName, status: 'Available' });
+    res.json({ success: true, tableName, status: nextStatus });
   } catch (err) {
     console.error('Error releasing table:', err);
     res.status(500).json({ error: 'Failed to release table.' });
@@ -6201,7 +6569,7 @@ app.put('/api/pos/kitchen-orders/:id/status', authenticateToken, (req, res) => {
     if (status === 'Served') {
       const order = db.prepare('SELECT orderType, tableName FROM pos_orders WHERE id = ?').get(existingKot.orderId);
       if (order && order.orderType === 'Dine In' && order.tableName) {
-        db.prepare("UPDATE pos_tables SET status = 'Available' WHERE name = ? AND store = ?").run(order.tableName, store);
+        syncTableStatusAfterFreeLocal(order.tableName, store);
         if (io) io.emit('table_update', { store });
       }
     }
@@ -6751,7 +7119,7 @@ app.delete('/api/pos/orders/:id', authenticateToken, async (req, res) => {
         "SELECT COUNT(*) as cnt FROM pos_orders WHERE lower(tableName) = lower(?) AND store = ? AND status = 'Active'"
       ).get(order.tableName, ordStore);
       if (!rem || rem.cnt === 0) {
-        db.prepare("UPDATE pos_tables SET status = 'Available' WHERE lower(name) = lower(?) AND store = ?").run(order.tableName, ordStore);
+        syncTableStatusAfterFreeLocal(order.tableName, ordStore);
         if (io) io.emit('table_update', { store: ordStore });
       }
     }

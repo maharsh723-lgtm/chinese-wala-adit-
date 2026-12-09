@@ -537,6 +537,26 @@ db.exec(`
   )
 `);
 
+db.exec(`
+  CREATE TABLE IF NOT EXISTS table_reservations (
+    id TEXT PRIMARY KEY,
+    tableId TEXT,
+    tableName TEXT NOT NULL,
+    store TEXT NOT NULL,
+    customerName TEXT NOT NULL,
+    customerPhone TEXT NOT NULL,
+    reservationTime TEXT NOT NULL,
+    partySize INTEGER NOT NULL DEFAULT 2,
+    notes TEXT,
+    status TEXT NOT NULL DEFAULT 'Confirmed',
+    alert15Sent INTEGER NOT NULL DEFAULT 0,
+    alert15SentAt TEXT,
+    createdBy TEXT,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  )
+`);
+
 // Create performance indexes
 try {
   db.exec(`
@@ -552,6 +572,8 @@ try {
     CREATE INDEX IF NOT EXISTS idx_product_sales_date ON product_sales (date);
     CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses (date);
     CREATE INDEX IF NOT EXISTS idx_pos_audit_logs_timestamp ON pos_audit_logs (timestamp);
+    CREATE INDEX IF NOT EXISTS idx_table_reservations_store_time ON table_reservations (store, reservationTime);
+    CREATE INDEX IF NOT EXISTS idx_table_reservations_status ON table_reservations (status, alert15Sent, reservationTime);
   `);
 } catch(e) {
   console.warn("Index creation notice:", e);
