@@ -185,7 +185,8 @@ class CdpClient {
   async eval(expression) {
     const res = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (res && res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.text || JSON.stringify(res.exceptionDetails));
+      const desc = res.exceptionDetails.exception && res.exceptionDetails.exception.description;
+      throw new Error(desc || res.exceptionDetails.text || JSON.stringify(res.exceptionDetails));
     }
     return res && res.result ? res.result.value : undefined;
   }
@@ -318,11 +319,21 @@ async function run() {
     const audTok = await loginBoth('RESV_AUD_ADIT', pwAudAdit, audSecret);
     const mgrLpTok = await loginBoth('RESV_MGR_LP', pwMgrLp, mgrLpSecret);
 
-    await record('RESV-01', 'Auth, RBAC & Validation', 'Rejects anonymous 401, Kitchen/Auditor writes 403, and malformed reservation inputs 400 on Express & CF', async () => {
-      const anonEx = await httpReq(baseUrl, '/api/pos/tables/reservations');
-      const anonCf = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: '/api/pos/tables/reservations' });
-      assert.strictEqual(anonEx.status, 401);
-      assert.strictEqual(anonCf.status, 401);
+    await record('RESV-01', 'Direct No-Login Mode, Explicit Token RBAC & Validation', 'Allows direct no-login POS requests 200, rejects forged Bearer 401, Kitchen/Auditor writes 403, and malformed inputs 400 on Express & CF', async () => {
+      const cfgEx = await httpReq(baseUrl, '/api/config');
+      const cfgCf = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: '/api/config' });
+      assert.strictEqual(cfgEx.json.authRequired, false);
+      assert.strictEqual(cfgCf.json.authRequired, false);
+
+      const directEx = await httpReq(baseUrl, '/api/pos/tables/reservations');
+      const directCf = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: '/api/pos/tables/reservations' });
+      assert.strictEqual(directEx.status, 200);
+      assert.strictEqual(directCf.status, 200);
+
+      const badBearerEx = await httpReq(baseUrl, '/api/pos/tables/reservations', { headers: { Authorization: 'Bearer forged.invalid.token' } });
+      const badBearerCf = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: '/api/pos/tables/reservations', headers: { authorization: 'Bearer forged.invalid.token' } });
+      assert.strictEqual(badBearerEx.status, 401);
+      assert.strictEqual(badBearerCf.status, 401);
 
       const kitEx = await httpReq(baseUrl, '/api/pos/tables/reservations', { headers: { Authorization: `Bearer ${kitTok.exToken}` } });
       const kitCf = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: '/api/pos/tables/reservations', headers: { authorization: `Bearer ${kitTok.cfToken}` } });
@@ -365,7 +376,7 @@ async function run() {
         assert.strictEqual(bEx.status, 400);
         assert.strictEqual(bCf.status, 400);
       }
-      return 'Anon=401, Kitchen/Auditor write=403, 4/4 bad payloads=400 across Express & CF';
+      return 'No-login=200, forged Bearer=401, Kitchen/Auditor write=403, 4/4 bad payloads=400 across Express & CF';
     });
 
     let futureAlertTestIdEx = null;
@@ -574,20 +585,20 @@ async function run() {
       cdp.ws.addEventListener('message', (ev) => {
         try {
           const m = JSON.parse(String(ev.data));
-          if (m.method === 'Runtime.exceptionThrown') exceptions.push(m.params?.exceptionDetails?.text || 'exception');
+          if (m.method === 'Runtime.exceptionThrown') exceptions.push(m.params?.exceptionDetails?.exception?.description || m.params?.exceptionDetails?.text || 'exception');
         } catch {}
       });
 
       await cdp.send('Page.navigate', { url: `${baseUrl}/` });
       try {
-        await cdp.waitFor(() => window._appInitialized === true && Boolean(document.getElementById('login-username')), 30000);
+        await cdp.waitFor(() => window._appInitialized === true && window._cwAuthenticated === true && document.getElementById('login-overlay') === null, 30000);
       } catch (wErr) {
         const snap = await cdp.eval(`({
           href: location.href,
           ready: document.readyState,
           init: window._appInitialized,
           auth: window._cwAuthenticated,
-          hasLogin: Boolean(document.getElementById('login-username')),
+          hasLogin: Boolean(document.getElementById('login-overlay')),
           scripts: Array.from(document.scripts).map(s => ({ src: s.src || 'inline', readyState: s.readyState })),
           resources: performance.getEntriesByType('resource').slice(-10).map(r => ({ name: r.name, dur: Math.round(r.duration), resp: Math.round(r.responseEnd) })),
           bodyLen: document.body?.innerHTML?.length || 0
@@ -595,19 +606,14 @@ async function run() {
         throw new Error(`${wErr.message} | snap=${JSON.stringify(snap)} | ex=${JSON.stringify(exceptions)}`);
       }
 
-      await cdp.eval(`(() => {
-        document.getElementById('login-username').value = 'RESV_OWNER';
-        document.getElementById('login-password').value = ${JSON.stringify(pwOwner)};
-        document.getElementById('login-submit-btn').click();
-      })()`);
-      await cdp.waitFor(() => getComputedStyle(document.getElementById('login-mfa-group')).display !== 'none');
-
-      const code = await totpMod.generateTotpCode(ownerSecret);
-      await cdp.eval(`(() => {
-        document.getElementById('login-mfa-code').value = ${JSON.stringify(code)};
-        document.getElementById('login-submit-btn').click();
-      })()`);
-      await cdp.waitFor(() => getComputedStyle(document.getElementById('login-overlay')).display === 'none' && window._cwAuthenticated === true);
+      const noLoginUi = await cdp.eval(`(() => ({
+        hasOverlay: Boolean(document.getElementById('login-overlay')),
+        hasForm: Boolean(document.getElementById('login-form')),
+        activeScreen: document.querySelector('.app-screen.active')?.id || null
+      }))()`);
+      assert.strictEqual(noLoginUi.hasOverlay, false, 'Login overlay must not exist in DOM');
+      assert.strictEqual(noLoginUi.hasForm, false, 'Login form must not exist in DOM');
+      assert.strictEqual(noLoginUi.activeScreen, 'screen-dashboard');
 
       // Navigate to Tables screen
       await cdp.eval(`(() => {

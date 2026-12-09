@@ -22,37 +22,6 @@
 </head>
 <body>
 
-    <!-- MANDATORY FAIL-CLOSED LOGIN OVERLAY -->
-    <div id="login-overlay" style="display: flex;" role="dialog" aria-modal="true" aria-labelledby="login-title-heading">
-        <div class="login-card">
-            <div class="login-logo">CW</div>
-            <h2 id="login-title-heading" class="login-title">CHINESE WALA POS</h2>
-            <p class="login-subtitle">Authorized Staff Authentication Required</p>
-            <form id="login-form" autocomplete="on" novalidate>
-                <div class="login-form-group">
-                    <label class="login-label" for="login-username">User ID</label>
-                    <input type="text" id="login-username" class="login-input" placeholder="Enter your User ID" autocomplete="username" required />
-                </div>
-                <div class="login-form-group">
-                    <label class="login-label" for="login-password">Password</label>
-                    <input type="password" id="login-password" class="login-input" placeholder="Enter your Password" autocomplete="current-password" required />
-                </div>
-                <div class="login-form-group" id="login-mfa-group" style="display: none;">
-                    <label class="login-label" for="login-mfa-code">Authenticator / Recovery Code</label>
-                    <input type="text" id="login-mfa-code" class="login-input" placeholder="6-digit TOTP or recovery code" autocomplete="one-time-code" />
-                </div>
-                <div id="login-mfa-setup-panel" style="display: none; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.16); border-radius: 10px; padding: 12px; margin-bottom: 12px; font-size: 0.82rem; color: #f8fafc;">
-                    <div style="font-weight: 700; margin-bottom: 6px; color: #fbbf24;">Mandatory Authenticator Setup</div>
-                    <p style="margin: 0 0 8px 0; color: #cbd5e1; line-height: 1.4;">Add this secret key to Google Authenticator / 1Password / Authy, save your recovery codes offline, then enter the 6-digit code above to finish sign-in.</p>
-                    <div style="margin-bottom: 6px;"><span style="color:#94a3b8;">Secret Key:</span> <code id="login-mfa-secret" style="user-select:all; font-weight:700; color:#fff; word-break:break-all;"></code></div>
-                    <div><span style="color:#94a3b8;">Recovery Codes:</span> <code id="login-mfa-recovery" style="user-select:all; color:#e2e8f0; word-break:break-all;"></code></div>
-                </div>
-                <div id="login-error-msg" class="login-error" role="alert"></div>
-                <button type="submit" id="login-submit-btn" class="login-btn">Sign In</button>
-            </form>
-        </div>
-    </div>
-
     <!-- MAIN PLATFORM STRUCTURE -->
     <div class="app-layout">
         <!-- Mobile Sidebar Overlay -->
@@ -68,19 +37,23 @@
                 </button>
             </div>
 
-            <!-- Role / Session Panel (Server-Enforced Role, Logout Only) -->
+            <!-- Role / Branch View Panel -->
             <div class="role-dropdown-container" style="position: relative;">
                 <div class="role-select-box" id="roleSelectBtn">
                     <div class="role-select-box-info">
                         <i data-lucide="shield"></i>
-                        <span id="currentRoleText">Not Signed In</span>
+                        <span id="currentRoleText">Franchise Owner</span>
                     </div>
                     <i data-lucide="chevron-down" style="width: 14px; height: 14px;"></i>
                 </div>
                 <div class="role-options-panel" id="roleDropdownPanel">
-                    <div class="role-option" id="btn-logout" style="color: var(--pos-accent-red); font-weight:800; display:flex; align-items:center; gap:8px; padding: 10px 14px; cursor: pointer;">
-                        <i data-lucide="log-out" style="width:14px; height:14px;"></i>
-                        <span>Exit / Logout</span>
+                    <div class="role-option" data-role="owner" style="padding: 10px 14px; cursor: pointer; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px;">
+                        <i data-lucide="crown" style="width:14px; height:14px;"></i>
+                        <span>Franchise Owner</span>
+                    </div>
+                    <div class="role-option" data-role="bm-adit" style="padding: 10px 14px; cursor: pointer; display: flex; align-items: center; gap: 8px;">
+                        <i data-lucide="store" style="width:14px; height:14px;"></i>
+                        <span>Branch Manager (ADIT CAMPUS)</span>
                     </div>
                 </div>
             </div>

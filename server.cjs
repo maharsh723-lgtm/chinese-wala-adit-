@@ -430,7 +430,7 @@ app.get('/api/config', (req, res) => {
     supplierEmail: process.env.SUPPLIER_EMAIL || 'supplies@chinesewala.com',
     supplierName: process.env.SUPPLIER_NAME || 'GM Supplies',
     realtimeSocket: !isServerlessRuntime,
-    authRequired: true
+    authRequired: process.env.ENFORCE_LOGIN === 'true'
   });
 });
 

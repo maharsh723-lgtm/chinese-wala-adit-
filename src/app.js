@@ -80,53 +80,27 @@ function initApp() {
         return _cwRefreshPromise;
     }
 
-    function clearClientSessionAndShowLogin(message = "") {
-        window._cwPendingMfaToken = null;
-        window._cwAccessToken = null;
-        window._cwAuthenticated = false;
-        window._cwAuthEpoch = (window._cwAuthEpoch || 0) + 1;
-        _cwBootstrapPromise = null;
-        window._lastStateVersion = "";
-        window._cwSharedStateCache = null;
-        lastStateJson = "";
-        currentUser = null;
-        currentRole = null;
-        posReservations = [];
-        if (typeof _cwDismissedReservationAlerts !== "undefined") _cwDismissedReservationAlerts.clear();
-        if (typeof _cwShownReservationToasts !== "undefined") _cwShownReservationToasts.clear();
-        const alertBannerEl = document.getElementById("reservationAlertBanner");
-        if (alertBannerEl) {
-            alertBannerEl.style.display = "none";
-            alertBannerEl.innerHTML = "";
-        }
-        const mfaGroup = document.getElementById("login-mfa-group");
-        const mfaSetupPanel = document.getElementById("login-mfa-setup-panel");
-        const mfaSecretEl = document.getElementById("login-mfa-secret");
-        const mfaRecoveryEl = document.getElementById("login-mfa-recovery");
-        const submitBtn = document.getElementById("login-submit-btn");
-        if (mfaGroup) mfaGroup.style.display = "none";
-        if (mfaSetupPanel) mfaSetupPanel.style.display = "none";
-        if (mfaSecretEl) mfaSecretEl.textContent = "";
-        if (mfaRecoveryEl) mfaRecoveryEl.textContent = "";
-        if (submitBtn) submitBtn.textContent = "Sign In";
-        try {
-            localStorage.removeItem("bk_jwt_token");
-            localStorage.removeItem("bk_token");
-            localStorage.removeItem("bk_logged_in_user");
-            localStorage.removeItem("bk_current_role_key");
-            localStorage.removeItem("bk_custom_backend_url");
-        } catch (e) {}
-        if (socket && typeof socket.disconnect === "function") {
-            try { socket.disconnect(); } catch (e) {}
-        }
-        socket = null;
-        window._cwSharedSocket = null;
-        const roleLabel = document.getElementById("currentRoleText");
-        if (roleLabel) roleLabel.textContent = "Not Signed In";
-        const overlay = document.getElementById("login-overlay");
-        if (overlay) overlay.style.display = "flex";
-        const errEl = document.getElementById("login-error-msg");
-        if (errEl && message) errEl.textContent = message;
+    function getDirectPosUser(preferredRoleKey = "owner") {
+        const isBranchView = preferredRoleKey === "bm-adit" || preferredRoleKey === "sm";
+        return isBranchView
+            ? {
+                id: "OWNER101",
+                name: "Operations Lead",
+                role: "Branch Manager",
+                roleKey: "sm",
+                normalizedRole: "sm",
+                store: "ADIT CAMPUS",
+                directNoLogin: true
+            }
+            : {
+                id: "OWNER101",
+                name: "Operations Lead",
+                role: "Owner",
+                roleKey: "owner",
+                normalizedRole: "owner",
+                store: "All",
+                directNoLogin: true
+            };
     }
 
     function isSameOrApiOriginUrl(url) {
@@ -150,7 +124,7 @@ function initApp() {
         return "";
     }
 
-    // Wrap window.fetch cleanly to send HttpOnly session cookies, CSRF header, Idempotency-Key, volatile access token, and handle single 401 refresh
+    // Wrap window.fetch cleanly to send credentials, CSRF header, Idempotency-Key, and recover cleanly
     if (!window._bk_originalFetch) window._bk_originalFetch = window.fetch.bind(window);
     const originalFetch = window._bk_originalFetch;
     window.fetch = async function (url, options = {}) {
@@ -194,216 +168,15 @@ function initApp() {
             if ((window._cwAuthEpoch || 0) !== epochAtStart && window._cwAuthenticated) {
                 return originalFetch(url, buildFetchOpts());
             }
-            const wasAuthenticated = Boolean(window._cwAuthenticated);
             const refreshed = await refreshSessionToken(originalFetch);
             if (refreshed || ((window._cwAuthEpoch || 0) !== epochAtStart && window._cwAuthenticated)) {
                 response = await originalFetch(url, buildFetchOpts());
-            } else if ((window._cwAuthEpoch || 0) === epochAtStart) {
-                clearClientSessionAndShowLogin(wasAuthenticated ? "Session expired. Please sign in again." : "");
+            } else {
+                window._cwAccessToken = null;
             }
         }
         return response;
     };
-
-    const loginForm = document.getElementById("login-form");
-    const usernameInput = document.getElementById("login-username");
-    const loginSubmitBtn = document.getElementById("login-submit-btn");
-
-    async function handleLoginSubmit(e) {
-        if (e && typeof e.preventDefault === "function") e.preventDefault();
-        const passwordInput = document.getElementById("login-password");
-        const mfaGroup = document.getElementById("login-mfa-group");
-        const mfaInput = document.getElementById("login-mfa-code");
-        const mfaSetupPanel = document.getElementById("login-mfa-setup-panel");
-        const mfaSecretEl = document.getElementById("login-mfa-secret");
-        const mfaRecoveryEl = document.getElementById("login-mfa-recovery");
-        const errorMsg = document.getElementById("login-error-msg");
-
-        const username = usernameInput ? usernameInput.value.trim() : "";
-        const password = passwordInput ? passwordInput.value : "";
-        const totpCode = (mfaInput && mfaGroup && mfaGroup.style.display !== "none") ? mfaInput.value.trim() : "";
-
-        // Step 2 of mandatory MFA enrollment flow: verify TOTP code using pending setup token
-        if (window._cwPendingMfaToken) {
-            if (!totpCode) {
-                if (errorMsg) errorMsg.textContent = "Enter the 6-digit code from your authenticator app to complete setup.";
-                if (mfaInput) mfaInput.focus();
-                return;
-            }
-            if (errorMsg) errorMsg.textContent = "";
-            if (loginSubmitBtn) {
-                loginSubmitBtn.textContent = "Verifying MFA...";
-                loginSubmitBtn.disabled = true;
-            }
-            try {
-                const csrfVal = getCsrfCookieToken();
-                const verRes = await originalFetch(`${API_BASE}/api/auth/mfa/verify`, {
-                    method: "POST",
-                    credentials: "include",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "Authorization": `Bearer ${window._cwPendingMfaToken}`,
-                        ...(csrfVal ? { "X-CSRF-Token": csrfVal } : {})
-                    },
-                    body: JSON.stringify({ code: totpCode })
-                });
-                const verData = await verRes.json().catch(() => ({}));
-                if (!verRes.ok) {
-                    throw new Error((verData && verData.error) || "Invalid authenticator verification code.");
-                }
-                window._cwPendingMfaToken = null;
-                window._cwAccessToken = verData.token || null;
-                window._cwAuthenticated = true;
-                window._cwAuthEpoch = (window._cwAuthEpoch || 0) + 1;
-
-                if (passwordInput) passwordInput.value = "";
-                if (mfaInput) mfaInput.value = "";
-                if (mfaGroup) mfaGroup.style.display = "none";
-                if (mfaSetupPanel) mfaSetupPanel.style.display = "none";
-                if (mfaSecretEl) mfaSecretEl.textContent = "";
-                if (mfaRecoveryEl) mfaRecoveryEl.textContent = "";
-
-                const overlay = document.getElementById("login-overlay");
-                if (overlay) overlay.style.display = "none";
-
-                const meRes = await originalFetch(`${API_BASE}/api/auth/me`, {
-                    credentials: "include",
-                    headers: window._cwAccessToken ? { Authorization: `Bearer ${window._cwAccessToken}` } : {}
-                });
-                const meData = await meRes.json().catch(() => null);
-                const resolvedUser = (meData && meData.user) || { id: username, roleKey: "owner", store: "All" };
-                applyAuthenticatedUser(resolvedUser, resolveScreenIdFromLocation(), { historyMode: "replace" });
-                if (typeof window.initProcurementModule === "function") {
-                    window.initProcurementModule();
-                }
-                ensureSocketConnected();
-                syncStateFromServer(true);
-                syncPosNotifications();
-            } catch (err) {
-                if (errorMsg) errorMsg.textContent = err.message || "MFA verification failed.";
-            } finally {
-                if (loginSubmitBtn) {
-                    loginSubmitBtn.textContent = window._cwPendingMfaToken ? "Verify MFA & Sign In" : "Sign In";
-                    loginSubmitBtn.disabled = false;
-                }
-            }
-            return;
-        }
-
-        if (!username || !password) {
-            if (errorMsg) errorMsg.textContent = "Please enter both User ID and Password.";
-            return;
-        }
-
-        if (errorMsg) errorMsg.textContent = "";
-        if (loginSubmitBtn) {
-            loginSubmitBtn.textContent = "Signing in...";
-            loginSubmitBtn.disabled = true;
-        }
-
-        try {
-            const response = await originalFetch(`${API_BASE}/api/auth/login`, {
-                method: "POST",
-                credentials: "include",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    id: username,
-                    password,
-                    totpCode: totpCode || undefined
-                })
-            });
-
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) {
-                if (data && data.mfaRequired && mfaGroup) {
-                    mfaGroup.style.display = "block";
-                    if (mfaInput) mfaInput.focus();
-                }
-                throw new Error((data && data.error) || "Invalid User ID or Password.");
-            }
-
-            if (data && data.mfaEnrollmentRequired) {
-                window._cwPendingMfaToken = data.token || null;
-                const enrollRes = await originalFetch(`${API_BASE}/api/auth/mfa/enroll`, {
-                    method: "POST",
-                    credentials: "include",
-                    headers: {
-                        "Content-Type": "application/json",
-                        ...(data.token ? { "Authorization": `Bearer ${data.token}` } : {})
-                    }
-                });
-                const enrollData = await enrollRes.json().catch(() => ({}));
-                if (!enrollRes.ok) {
-                    window._cwPendingMfaToken = null;
-                    throw new Error((enrollData && enrollData.error) || "Failed to initialize authenticator setup.");
-                }
-                if (mfaGroup) mfaGroup.style.display = "block";
-                if (mfaSetupPanel) mfaSetupPanel.style.display = "block";
-                if (mfaSecretEl) mfaSecretEl.textContent = String(enrollData.secretBase32 || enrollData.secret || "");
-                if (mfaRecoveryEl) {
-                    mfaRecoveryEl.textContent = Array.isArray(enrollData.recoveryCodes) ? enrollData.recoveryCodes.join("  ") : "";
-                }
-                if (mfaInput) {
-                    mfaInput.value = "";
-                    mfaInput.focus();
-                }
-                if (errorMsg) errorMsg.textContent = "Mandatory 2FA setup required. Enter your 6-digit authenticator code.";
-                return;
-            }
-
-            window._cwPendingMfaToken = null;
-            window._cwAccessToken = data.token || null;
-            window._cwAuthenticated = true;
-            window._cwAuthEpoch = (window._cwAuthEpoch || 0) + 1;
-
-            if (passwordInput) passwordInput.value = "";
-            if (mfaInput) mfaInput.value = "";
-            if (mfaGroup) mfaGroup.style.display = "none";
-            if (mfaSetupPanel) mfaSetupPanel.style.display = "none";
-
-            const overlay = document.getElementById("login-overlay");
-            if (overlay) overlay.style.display = "none";
-
-            applyAuthenticatedUser(data.user, resolveScreenIdFromLocation(), { historyMode: "replace" });
-            if (typeof window.initProcurementModule === "function") {
-                window.initProcurementModule();
-            }
-            ensureSocketConnected();
-            syncStateFromServer(true);
-            syncPosNotifications();
-        } catch (err) {
-            if (errorMsg) errorMsg.textContent = err.message || "Login failed.";
-        } finally {
-            if (loginSubmitBtn) {
-                loginSubmitBtn.textContent = window._cwPendingMfaToken ? "Verify MFA & Sign In" : "Sign In";
-                loginSubmitBtn.disabled = false;
-            }
-        }
-    }
-
-    if (loginForm) {
-        loginForm.addEventListener("submit", handleLoginSubmit);
-    } else if (loginSubmitBtn) {
-        loginSubmitBtn.addEventListener("click", handleLoginSubmit);
-    }
-
-    // Handle logout click cleanly via server revocation
-    document.addEventListener("click", async (e) => {
-        const logoutBtn = e.target.closest("#btn-logout");
-        if (logoutBtn) {
-            e.stopPropagation();
-            const ddPanel = document.getElementById("roleDropdownPanel");
-            if (ddPanel) ddPanel.classList.remove("open", "show");
-            try {
-                await originalFetch(`${API_BASE}/api/auth/logout`, {
-                    method: "POST",
-                    credentials: "include",
-                    headers: window._cwAccessToken ? { Authorization: `Bearer ${window._cwAccessToken}` } : {}
-                });
-            } catch (err) {}
-            clearClientSessionAndShowLogin("");
-        }
-    });
 
     const configApiBase = API_BASE;
     fetch(`${configApiBase}/api/config`)
@@ -845,8 +618,7 @@ function initApp() {
             const knownParam = (!isInitial && window._lastStateVersion) ? `&knownVersion=${encodeURIComponent(window._lastStateVersion)}` : '';
             const response = await fetch(`${API_BASE}/api/state?_t=${Date.now()}${knownParam}`);
             if (response.status === 401) {
-                console.warn("Session expired or token invalid. Showing login screen.");
-                clearClientSessionAndShowLogin("Session expired. Please sign in again.");
+                console.warn("Session refresh needed while syncing state.");
                 return;
             }
             if (!response.ok) throw new Error("HTTP error " + response.status);
@@ -1073,21 +845,18 @@ function initApp() {
     const dashboardWelcomeTitle = document.getElementById("dashboardWelcomeTitle");
 
     function applyAuthenticatedUser(serverUser, initialTargetScreen = null, navOptions = {}) {
-        if (!serverUser || !serverUser.id) {
-            clearClientSessionAndShowLogin("Authentication required.");
-            return;
-        }
-        const normRole = String(serverUser.normalizedRole || serverUser.roleKey || 'cashier').toLowerCase();
+        const effectiveUser = (serverUser && serverUser.id) ? serverUser : getDirectPosUser("owner");
+        const normRole = String(effectiveUser.normalizedRole || effectiveUser.roleKey || 'owner').toLowerCase();
         const isPrivilegedOrg = (normRole === 'owner' || normRole === 'super_admin' || normRole === 'accountant' || normRole === 'auditor');
-        const isOrgScope = isPrivilegedOrg && (serverUser.store === 'All' || !serverUser.store);
+        const isOrgScope = isPrivilegedOrg && (effectiveUser.store === 'All' || !effectiveUser.store);
         const uiRoleKey = (normRole === 'owner' || normRole === 'super_admin') ? 'owner' : 'bm-adit';
 
         currentRole = (normRole === 'owner' || normRole === 'super_admin') ? 'owner' : 'bm';
-        currentStore = isOrgScope ? 'All' : (serverUser.store || 'ADIT CAMPUS');
+        currentStore = isOrgScope ? 'All' : (effectiveUser.store || 'ADIT CAMPUS');
         currentUser = {
-            id: serverUser.id,
-            name: serverUser.name || serverUser.id,
-            role: serverUser.role || normRole,
+            id: effectiveUser.id,
+            name: effectiveUser.name || effectiveUser.id,
+            role: effectiveUser.role || normRole,
             roleKey: normRole,
             normalizedRole: normRole,
             store: currentStore
@@ -1126,12 +895,15 @@ function initApp() {
     }
 
     function setRole(roleKey, initialTargetScreen = null, navOptions = {}) {
-        if (!window._cwAuthenticated || !currentUser) {
-            clearClientSessionAndShowLogin("Please sign in first.");
+        if (roleDropdownPanel) roleDropdownPanel.style.display = "none";
+        if (window._cwAuthRequired && currentUser) {
+            applyAuthenticatedUser(currentUser, initialTargetScreen, navOptions);
             return;
         }
-        // Server identity is authoritative; do not allow client-side privilege escalation
-        applyAuthenticatedUser(currentUser, initialTargetScreen, navOptions);
+        const nextUser = getDirectPosUser(roleKey);
+        window._cwAuthenticated = true;
+        applyAuthenticatedUser(nextUser, initialTargetScreen || resolveScreenIdFromLocation(), navOptions);
+        syncStateFromServer(true);
     }
 
     // =====================================================
@@ -17726,7 +17498,7 @@ function initApp() {
         } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && e.key && e.key.length === 1 && /\S/.test(e.key)) {
             if (isEditableActive) return;
 
-            const hasOpenOverlay = Array.from(document.querySelectorAll(".modal-overlay, #login-overlay"))
+            const hasOpenOverlay = Array.from(document.querySelectorAll(".modal-overlay"))
                 .some(el => getComputedStyle(el).display !== "none")
                 || document.getElementById("notificationDrawer")?.classList.contains("open");
             if (hasOpenOverlay) return;
@@ -17770,31 +17542,32 @@ function initApp() {
     initProcurementModule();
     initDeliveryAndKDSModule();
 
-    // === INITIAL STARTUP FAIL-CLOSED SESSION VERIFICATION ===
+    // === INITIAL DIRECT POS STARTUP (NO LOGIN OVERLAY) ===
     async function bootstrapSession() {
         if (_cwBootstrapPromise) return _cwBootstrapPromise;
         _cwBootstrapPromise = (async () => {
+            let resolvedUser = getDirectPosUser(localStorage.getItem("bk_current_role_key") || "owner");
+            let authRequired = false;
             try {
                 const res = await fetch(`${API_BASE}/api/auth/me`);
                 if (res.ok) {
                     const data = await res.json().catch(() => null);
                     if (data && data.user) {
-                        window._cwAuthenticated = true;
-                        const overlay = document.getElementById("login-overlay");
-                        if (overlay) overlay.style.display = "none";
-                        applyAuthenticatedUser(data.user, resolveScreenIdFromLocation(), { historyMode: "replace" });
-                        if (typeof window.initProcurementModule === "function") {
-                            window.initProcurementModule();
-                        }
-                        ensureSocketConnected();
-                        syncStateFromServer(true);
-                        syncPosNotifications();
-                        return true;
+                        resolvedUser = data.user;
+                        authRequired = !Boolean(data.user.directNoLogin);
                     }
                 }
             } catch (e) {}
-            clearClientSessionAndShowLogin("");
-            return false;
+            window._cwAuthenticated = true;
+            window._cwAuthRequired = authRequired;
+            applyAuthenticatedUser(resolvedUser, resolveScreenIdFromLocation(), { historyMode: "replace" });
+            if (typeof window.initProcurementModule === "function") {
+                window.initProcurementModule();
+            }
+            ensureSocketConnected();
+            syncStateFromServer(true);
+            syncPosNotifications();
+            return true;
         })();
         return _cwBootstrapPromise;
     }
