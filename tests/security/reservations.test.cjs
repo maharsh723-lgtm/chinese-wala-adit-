@@ -638,7 +638,17 @@ async function run() {
         return modalHidden && listTxt.includes('Meera Joshi') && bannerTxt.includes('15m Alert') && bannerTxt.includes('Table 3');
       });
 
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      const tablesShot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync('C:\\Users\\mahar\\.gemini\\antigravity\\brain\\e13f3845-0263-4bdc-b6e7-f32dd0447557\\scratch\\tables_reservation_verify.png', Buffer.from(tablesShot.data, 'base64'));
+
       const uiEvidence = await cdp.eval(`(() => ({
+        reserveBtnVisible: (() => {
+          const el = document.getElementById('btnOpenReserveTableModal');
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        })(),
         reservedKpi: document.getElementById('tablesReservedCount')?.textContent,
         bannerVisible: getComputedStyle(document.getElementById('reservationAlertBanner')).display !== 'none',
         bannerText: document.getElementById('reservationAlertBanner')?.textContent?.trim(),
@@ -647,6 +657,7 @@ async function run() {
         cspCount: (window.__cspViolations || []).length
       }))()`);
 
+      assert.strictEqual(uiEvidence.reserveBtnVisible, true, 'Reserve Table button must be visibly rendered in Tables screen');
       assert.ok(Number(uiEvidence.reservedKpi) >= 1, 'Reserved KPI must increment');
       assert.strictEqual(uiEvidence.bannerVisible, true);
       assert.ok(uiEvidence.bannerText.includes('Meera Joshi'));
@@ -660,7 +671,14 @@ async function run() {
         seatBtn.click();
       })()`);
       await cdp.waitFor(() => document.getElementById('screen-billing')?.classList.contains('active') && document.getElementById('posTableSelect')?.value === 'Table 3');
-      return `UI reservation modal + Table 3 Reserved + 15m Alert Banner + Seat->Billing verified (CSP=0, exceptions=0)`;
+      const billingReserveVisible = await cdp.eval(`(() => {
+        const b = document.getElementById('btnBillingReserveTable');
+        if (!b) return false;
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })()`);
+      assert.strictEqual(billingReserveVisible, true, '+ Reserve button must also be visible inside Billing Dine In panel');
+      return `UI Reserve button + Table 3 Reserved + 15m Alert Banner + Billing +Reserve + Seat->Billing verified (CSP=0, exceptions=0)`;
     });
 
     const realStatAfter = fs.statSync(REAL_SQLITE_PATH);

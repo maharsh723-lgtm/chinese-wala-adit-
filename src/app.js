@@ -12667,6 +12667,16 @@ function initApp() {
             openReserveBtn.addEventListener("click", () => openReserveTableModal());
         }
 
+        const billingReserveBtn = document.getElementById("btnBillingReserveTable");
+        if (billingReserveBtn && !billingReserveBtn.dataset.listenerBound) {
+            billingReserveBtn.dataset.listenerBound = "true";
+            billingReserveBtn.addEventListener("click", () => {
+                const selectEl = document.getElementById("posTableSelect");
+                const chosen = posSelectedTable || (selectEl && selectEl.value) || "";
+                openReserveTableModal(chosen);
+            });
+        }
+
         const closeReserveBtn = document.getElementById("btnCloseReserveTableModal");
         const cancelReserveBtn = document.getElementById("btnCancelReservationModal");
         const hideReserveModal = () => {

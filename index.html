@@ -5473,6 +5473,7 @@
                                     <div class="legend-row">
                                         <span class="legend-dot available"></span> Avail
                                         <span class="legend-dot occupied"></span> Occ
+                                        <span class="legend-dot reserved"></span> Resv
                                     </div>
                                 </div>
                                 <div class="pos-table-mini-grid" id="posTableGridPreview">
@@ -5480,9 +5481,12 @@
                                 </div>
                                 <div class="table-fallback-row">
                                     <label for="posTableSelect" class="details-label">Select Table:</label>
-                                    <select class="pos-select-new" id="posTableSelect">
+                                    <select class="pos-select-new" id="posTableSelect" style="flex: 1;">
                                         <!-- Dynamically loaded tables -->
                                     </select>
+                                    <button type="button" class="saas-btn saas-btn-secondary" id="btnBillingReserveTable" style="padding: 6px 10px; font-size: 0.72rem; font-weight: 700; border: 1px solid #f59e0b; color: #d97706; white-space: nowrap;" title="Reserve a table for customer">
+                                        + Reserve
+                                    </button>
                                 </div>
                             </div>
 

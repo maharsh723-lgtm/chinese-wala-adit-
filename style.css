@@ -3926,6 +3926,9 @@ body.sidebar-collapsed .sidebar-collapse-toggle-btn {
 .legend-dot.occupied {
     background: var(--pos-beige);
 }
+.legend-dot.reserved {
+    background: #f59e0b;
+}
 
 .pos-table-mini-grid {
     display: grid;
