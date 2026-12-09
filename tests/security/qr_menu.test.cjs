@@ -79,7 +79,7 @@ async function httpReq(baseUrl, reqPath, { method = 'GET', headers = {}, body = 
   const raw = await resp.text();
   let json = null;
   try { json = JSON.parse(raw); } catch {}
-  return { status: resp.status, raw, json };
+  return { status: resp.status, headers: Object.fromEntries(resp.headers.entries()), raw, json };
 }
 
 async function invokeCf(handler, cfEnv, { method = 'GET', url = '/', headers = {}, body = undefined } = {}) {
@@ -476,6 +476,132 @@ async function run() {
       assert.strictEqual(exceptions.length, 0, `Unexpected browser exceptions: ${exceptions.join('; ')}`);
 
       return 'Mobile /menu scan->order (Devika Nair) -> POS Tables QR ORDER card + Final Bill + 12 QR Stickers PNGs verified (CSP=0, exceptions=0)';
+    });
+
+    await record('QR-05', 'QR Abuse, Rate-Limit, Privacy Headers, Bundle & Audit Hardening', 'Blocks >32KB QR payloads (413), blocks cross-site CSRF (403), throttles IP & per-table KOT floods (429), audits snoop/invalid tokens, sets noindex/no-referrer headers, and exposes zero staff routes in QR bundle', async () => {
+      // 1. Privacy & crawler headers on /menu and /robots.txt
+      const menuPageRes = await httpReq(baseUrl, '/menu');
+      assert.strictEqual(menuPageRes.status, 200);
+      assert.ok((menuPageRes.headers['x-robots-tag'] || '').includes('noindex'), 'Expected X-Robots-Tag noindex on /menu');
+      assert.strictEqual(menuPageRes.headers['referrer-policy'], 'no-referrer', 'Expected Referrer-Policy: no-referrer on /menu');
+      assert.ok((menuPageRes.headers['cache-control'] || '').includes('no-store'), 'Expected no-store Cache-Control on /menu');
+
+      const robotsRes = await httpReq(baseUrl, '/robots.txt');
+      assert.strictEqual(robotsRes.status, 200);
+      assert.ok(robotsRes.raw.includes('Disallow: /menu'), 'robots.txt must disallow /menu');
+
+      // 2. Built /menu JS chunks must contain ZERO staff/admin endpoints or secret names
+      const distAssetsDir = path.join(ROOT, 'dist', 'assets');
+      if (fs.existsSync(distAssetsDir)) {
+        const menuJsFiles = fs.readdirSync(distAssetsDir).filter((f) => /^menu-.*\.js$/.test(f));
+        assert.ok(menuJsFiles.length > 0, 'dist/assets/menu-*.js must exist after vite build');
+        for (const f of menuJsFiles) {
+          const content = fs.readFileSync(path.join(distAssetsDir, f), 'utf8');
+          for (const forbidden of ['/api/state', '/api/employees', '/api/pos/', '/api/pl/', '/api/export/', 'JWT_SECRET', 'TOTP_ENCRYPTION_KEY']) {
+            assert.strictEqual(content.includes(forbidden), false, `QR menu bundle ${f} must not contain ${forbidden}`);
+          }
+        }
+      }
+
+      const listEx = await httpReq(baseUrl, '/api/pos/tables/qr-tokens?store=ADIT%20CAMPUS');
+      const listCf = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: '/api/pos/tables/qr-tokens?store=ADIT%20CAMPUS' });
+      const t5Ex = listEx.json.tokens.find((t) => t.tableName === 'Table 5');
+      const t5Cf = listCf.json.tokens.find((t) => t.tableName === 'Table 5');
+      const t6Cf = listCf.json.tokens.find((t) => t.tableName === 'Table 6');
+      assert.ok(t5Ex && t5Cf && t6Cf && prod1);
+
+      // 3. Cross-site CSRF rejection on QR order POST
+      const csrfEx = await httpReq(baseUrl, '/api/public/qr/orders', {
+        method: 'POST',
+        headers: { Origin: 'https://evil-attacker.example', 'Sec-Fetch-Site': 'cross-site' },
+        body: { token: t5Ex.token, customerName: 'Evil Bot', customerPhone: '9876543210', items: [{ productId: prod1.id, quantity: 1 }] }
+      });
+      const csrfCf = await invokeCf(handleCloudflareApiRequest, cfEnv, {
+        method: 'POST',
+        url: '/api/public/qr/orders',
+        headers: { origin: 'https://evil-attacker.example', 'sec-fetch-site': 'cross-site' },
+        body: { token: t5Cf.token, customerName: 'Evil Bot', customerPhone: '9876543210', items: [{ productId: prod1.id, quantity: 1 }] }
+      });
+      assert.strictEqual(csrfEx.status, 403);
+      assert.strictEqual(csrfCf.status, 403);
+
+      // 4. Oversized >32KB payload rejection (413)
+      const hugeBody = {
+        token: t5Ex.token,
+        customerName: 'Payload Test',
+        customerPhone: '9876543210',
+        notes: 'X'.repeat(35000),
+        items: [{ productId: prod1.id, quantity: 1 }]
+      };
+      const bigEx = await httpReq(baseUrl, '/api/public/qr/orders', { method: 'POST', body: hugeBody });
+      const bigCf = await invokeCf(handleCloudflareApiRequest, cfEnv, {
+        method: 'POST',
+        url: '/api/public/qr/orders',
+        body: { ...hugeBody, token: t5Cf.token }
+      });
+      assert.strictEqual(bigEx.status, 413, `Expected Express 413, got ${bigEx.status}`);
+      assert.strictEqual(bigCf.status, 413, `Expected CF 413, got ${bigCf.status}`);
+
+      // 5. Security audit records created for invalid tokens & order snooping
+      const exAuditRows = expressDb.prepare("SELECT action FROM security_audit_logs WHERE action IN ('QR_INVALID_TOKEN', 'QR_ORDER_SNOOP_DENIED')").all();
+      const cfAuditRows = memD1.prepare("SELECT action FROM security_audit_logs WHERE action IN ('QR_INVALID_TOKEN')").all();
+      assert.ok(exAuditRows.some((r) => r.action === 'QR_INVALID_TOKEN'), 'Express must audit QR_INVALID_TOKEN');
+      assert.ok(exAuditRows.some((r) => r.action === 'QR_ORDER_SNOOP_DENIED'), 'Express must audit QR_ORDER_SNOOP_DENIED');
+      assert.ok(cfAuditRows.some((r) => r.action === 'QR_INVALID_TOKEN'), 'CF D1 must audit QR_INVALID_TOKEN');
+
+      // 6. IP & Per-table KOT flood rate limits (429) on Cloudflare D1
+      const cfIpStatuses = [];
+      for (let i = 0; i < 12; i++) {
+        const res = await invokeCf(handleCloudflareApiRequest, cfEnv, {
+          method: 'POST',
+          url: '/api/public/qr/orders',
+          headers: { 'cf-connecting-ip': '203.0.113.55' },
+          body: {
+            token: t5Cf.token,
+            customerName: 'Flood Test',
+            customerPhone: '9876543211',
+            items: [{ productId: prod1.id, quantity: 1 }]
+          }
+        });
+        cfIpStatuses.push(res.status);
+      }
+      assert.ok(cfIpStatuses.includes(429), `CF per-IP QR flood should return 429, got ${cfIpStatuses.join(',')}`);
+
+      // Per-table 5-min / active order cap across rotating IPs on CF Table 6
+      const cfTblStatuses = [];
+      for (let i = 0; i < 17; i++) {
+        const res = await invokeCf(handleCloudflareApiRequest, cfEnv, {
+          method: 'POST',
+          url: '/api/public/qr/orders',
+          headers: { 'cf-connecting-ip': `203.0.113.${60 + i}` },
+          body: {
+            token: t6Cf.token,
+            customerName: `Guest ${i}`,
+            customerPhone: '9876543212',
+            items: [{ productId: prod1.id, quantity: 1 }]
+          }
+        });
+        cfTblStatuses.push(res.status);
+      }
+      assert.ok(cfTblStatuses.includes(429), `CF per-table cap across rotating IPs must return 429, got ${cfTblStatuses.join(',')}`);
+
+      // Express per-IP QR flood rate limit (ex_qr_order max=10)
+      const exStatuses = [];
+      for (let i = 0; i < 12; i++) {
+        const res = await httpReq(baseUrl, '/api/public/qr/orders', {
+          method: 'POST',
+          body: {
+            token: t5Ex.token,
+            customerName: 'Express Flood',
+            customerPhone: '9876543213',
+            items: [{ productId: prod1.id, quantity: 1 }]
+          }
+        });
+        exStatuses.push(res.status);
+      }
+      assert.ok(exStatuses.includes(429), `Express per-IP QR flood must return 429, got ${exStatuses.join(',')}`);
+
+      return `Privacy headers verified, zero staff API strings in QR bundle, 403 CSRF, 413 oversized payload, audit logs, and 429 flood caps verified across Express & CF D1`;
     });
 
     const realStatAfter = fs.statSync(REAL_SQLITE_PATH);

@@ -32,6 +32,7 @@ Disallow: /
 # Legitimate search engines: allow public root only; block all private/API/internal routes
 User-agent: *
 Allow: /$
+Disallow: /menu
 Disallow: /api/
 Disallow: /_next/
 Disallow: /handbook/

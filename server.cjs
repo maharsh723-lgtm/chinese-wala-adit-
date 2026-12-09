@@ -335,14 +335,16 @@ app.use(async (req, res, next) => {
       const bucketSpec = p.startsWith('/api/auth/')
         ? { name: 'ex_auth', max: 60 }
         : p === '/api/public/qr/orders'
-            ? { name: 'ex_qr_order', max: 60 }
-            : p.startsWith('/api/public/qr/')
-                ? { name: 'ex_qr_menu', max: 180 }
-                : (p.startsWith('/api/export/') || p.endsWith('/pdf'))
-                    ? { name: 'ex_export', max: 40 }
-                    : p.startsWith('/api/pos/customers')
-                        ? { name: 'ex_customers', max: 80 }
-                        : null;
+            ? { name: 'ex_qr_order', max: 10 }
+            : p.startsWith('/api/public/qr/orders/')
+                ? { name: 'ex_qr_status', max: 30 }
+                : p.startsWith('/api/public/qr/')
+                    ? { name: 'ex_qr_menu', max: 60 }
+                    : (p.startsWith('/api/export/') || p.endsWith('/pdf'))
+                        ? { name: 'ex_export', max: 40 }
+                        : p.startsWith('/api/pos/customers')
+                            ? { name: 'ex_customers', max: 80 }
+                            : null;
       if (bucketSpec) {
         const rateCheck = await checkApiRateLimit({
           dbAdapter: sqliteDbAdapter,
@@ -437,6 +439,8 @@ app.use(express.static(path.join(__dirname, 'public'), {
 // Customer QR Table Menu entry point
 app.get(['/menu', '/menu/'], (req, res) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  res.set('Referrer-Policy', 'no-referrer');
   const distMenu = path.join(__dirname, 'dist', 'menu.html');
   if (fs.existsSync(distMenu)) {
     return res.sendFile(distMenu);
@@ -480,9 +484,12 @@ app.get('/api/public/qr/menu', async (req, res) => {
   try {
     const qrRes = await resolvePublicQrMenu({
       dbAdapter: sqliteDbAdapter,
-      rawToken: (req.query && (req.query.t || req.query.token)) || ''
+      rawToken: (req.query && (req.query.t || req.query.token)) || '',
+      clientIp: resolveClientIp(req)
     });
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.set('Referrer-Policy', 'no-referrer');
     return res.status(qrRes.status).json(qrRes.body);
   } catch (err) {
     console.error('Public QR menu error:', err);
@@ -492,12 +499,17 @@ app.get('/api/public/qr/menu', async (req, res) => {
 
 app.post('/api/public/qr/orders', async (req, res) => {
   try {
+    const rawBytes = req.rawBody ? Buffer.byteLength(req.rawBody, 'utf8') : 0;
+    if (rawBytes > 32768) {
+      return res.status(413).json({ error: 'QR order payload too large (max 32 KB).' });
+    }
     const qrOrderRes = await placePublicQrOrder({
       dbAdapter: sqliteDbAdapter,
       batchFn: runSqliteBatch,
       headers: req.headers,
       body: req.body || {},
-      clientIp: resolveClientIp(req)
+      clientIp: resolveClientIp(req),
+      rawBodyLength: rawBytes
     });
     if (qrOrderRes.status === 201 && qrOrderRes.eventMeta) {
       const io = req.app.get('io');
@@ -510,6 +522,8 @@ app.post('/api/public/qr/orders', async (req, res) => {
       }
     }
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.set('Referrer-Policy', 'no-referrer');
     return res.status(qrOrderRes.status).json(qrOrderRes.body);
   } catch (err) {
     console.error('Public QR order error:', err);
@@ -523,9 +537,12 @@ app.get('/api/public/qr/orders/:id', async (req, res) => {
       dbAdapter: sqliteDbAdapter,
       rawToken: (req.query && (req.query.t || req.query.token)) || '',
       orderId: req.params.id,
-      orderViewToken: (req.query && req.query.ot) || req.headers['x-qr-order-token'] || ''
+      orderViewToken: (req.query && req.query.ot) || req.headers['x-qr-order-token'] || '',
+      clientIp: resolveClientIp(req)
     });
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    res.set('Referrer-Policy', 'no-referrer');
     return res.status(qrStatusRes.status).json(qrStatusRes.body);
   } catch (err) {
     console.error('Public QR order status error:', err);
