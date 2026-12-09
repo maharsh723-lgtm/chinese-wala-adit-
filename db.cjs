@@ -1978,7 +1978,8 @@ try {
     '0001_security_foundation.sql',
     '0002_phase5_hardening.sql',
     '0003_table_reservations.sql',
-    '0004_qr_menu_ordering.sql'
+    '0004_qr_menu_ordering.sql',
+    '0005_role_permissions_matrix.sql'
   ];
   for (const migName of migFiles) {
     const migPath = path.join(__dirname, 'd1', 'migrations', migName);

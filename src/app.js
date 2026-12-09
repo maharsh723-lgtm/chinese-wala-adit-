@@ -82,15 +82,44 @@ function initApp() {
     }
 
     function getDirectPosUser(preferredRoleKey = "owner") {
-        const isBranchView = preferredRoleKey === "bm-adit" || preferredRoleKey === "sm";
+        const cleanPref = String(preferredRoleKey || "owner").trim().toLowerCase();
+        const catalogMatch = Array.isArray(rolesCatalogList)
+            ? rolesCatalogList.find(r => r.roleKey === cleanPref || (cleanPref === "bm-adit" && r.roleKey === "manager"))
+            : null;
+        if (catalogMatch && catalogMatch.roleKey !== "owner" && catalogMatch.roleKey !== "super_admin") {
+            const isOrg = catalogMatch.baseRoleKey === "accountant" || catalogMatch.baseRoleKey === "auditor";
+            return {
+                id: "OWNER101",
+                name: "Operations Lead",
+                role: catalogMatch.displayName || catalogMatch.roleKey,
+                roleKey: catalogMatch.roleKey,
+                baseRoleKey: catalogMatch.baseRoleKey || "cashier",
+                normalizedRole: catalogMatch.baseRoleKey || "cashier",
+                allowedPanels: Array.isArray(catalogMatch.panels) ? catalogMatch.panels : ["dashboard"],
+                effectivePermissions: Array.isArray(catalogMatch.permissions) ? catalogMatch.permissions : [],
+                store: isOrg ? "All" : "ADIT CAMPUS",
+                isPreviewRole: true,
+                directNoLogin: true
+            };
+        }
+        const isBranchView = cleanPref === "bm-adit" || cleanPref === "sm" || cleanPref === "manager";
         return isBranchView
             ? {
                 id: "OWNER101",
                 name: "Operations Lead",
                 role: "Branch Manager",
-                roleKey: "sm",
-                normalizedRole: "sm",
+                roleKey: "manager",
+                baseRoleKey: "manager",
+                normalizedRole: "manager",
+                allowedPanels: [
+                    "dashboard", "billing", "tables", "live-sales-stream", "daily-expenses",
+                    "opening-checklist", "closing-checklist", "inventory-overview", "procurement-module",
+                    "recipe-management", "wastage-management", "material-reconciliation", "pl-automation",
+                    "monthly-pl-report", "pl-management-dashboard", "attendance-system", "reports-portal",
+                    "item-sales-analytics", "guest-intelligence"
+                ],
                 store: "ADIT CAMPUS",
+                isPreviewRole: true,
                 directNoLogin: true
             }
             : {
@@ -98,8 +127,11 @@ function initApp() {
                 name: "Operations Lead",
                 role: "Owner",
                 roleKey: "owner",
+                baseRoleKey: "owner",
                 normalizedRole: "owner",
+                allowedPanels: null,
                 store: "All",
+                isPreviewRole: false,
                 directNoLogin: true
             };
     }
@@ -215,6 +247,12 @@ function initApp() {
     let expenses = [];
     let currentParsedBulkRecipes = [];
     let currentUser = null;
+    let currentAllowedPanels = null;
+    let currentEffectivePermissions = null;
+    let rolesCatalogList = [];
+    let permMatrixData = { roles: [], employees: [], panelCatalog: [], capabilityCatalog: [] };
+    let permSelectedRoleKey = 'manager';
+    let permListenersBound = false;
 
     let posProducts = [];
     let posModifiers = [];
@@ -791,52 +829,163 @@ function initApp() {
         }
     }, 15000);
 
-    // Configure Sidebar options and hide unnecessary menus
     function configureSidebarForRoles() {
-        // Hide standard operations and settings groups
         const ho = document.getElementById("hoNavGroup");
-        if (ho) ho.style.display = "none";
         const am = document.getElementById("amNavGroup");
-        if (am) am.style.display = "none";
-        const settings = document.getElementById("settingsNavGroup");
-        if (settings) settings.style.display = currentRole === "owner" ? "" : "none";
+        const allowedSet = Array.isArray(currentAllowedPanels) && currentAllowedPanels.length > 0
+            ? new Set(currentAllowedPanels)
+            : null;
 
-        // Hide unused navigation options
-        const unusedNavs = ["sop-management"];
-        if (currentRole !== "owner") {
-            unusedNavs.push("branch-wise-pl");
-        }
-        
+        if (ho) ho.style.display = (allowedSet && allowedSet.has("national-overview")) ? "" : "none";
+        if (am) am.style.display = (allowedSet && allowedSet.has("area-manager")) ? "" : "none";
+
         document.querySelectorAll(".nav-item").forEach(item => {
-            item.style.display = "";
+            const target = item.getAttribute("data-target");
+            if (!target) return;
+            if (allowedSet) {
+                item.style.display = allowedSet.has(target) ? "" : "none";
+            } else {
+                const hiddenByDefault = target === "sop-management" || target === "national-overview" || target === "area-manager" || (target === "branch-wise-pl" && currentRole !== "owner");
+                item.style.display = hiddenByDefault ? "none" : "";
+            }
         });
 
-        unusedNavs.forEach(target => {
-            const item = document.querySelector(`.nav-item[data-target="${target}"]`);
-            if (item) item.style.display = "none";
+        document.querySelectorAll(".sidebar-nav .nav-group").forEach(group => {
+            if (group.id === "hoNavGroup" && (!allowedSet || !allowedSet.has("national-overview"))) {
+                group.style.display = "none";
+                return;
+            }
+            if (group.id === "amNavGroup" && (!allowedSet || !allowedSet.has("area-manager"))) {
+                group.style.display = "none";
+                return;
+            }
+            const items = Array.from(group.querySelectorAll(".nav-item"));
+            const anyVisible = items.some(el => el.style.display !== "none");
+            group.style.display = anyVisible ? "" : "none";
+        });
+
+        // Permissions tab inside Settings is strictly reserved for Owner / Super Admin
+        const permTabBtn = document.getElementById("settingsTabBtnPermissions");
+        const isActualOwner = currentUser && !currentUser.isPreviewRole && (currentUser.baseRoleKey === "owner" || currentUser.baseRoleKey === "super_admin" || currentUser.roleKey === "owner" || currentUser.roleKey === "super_admin");
+        if (permTabBtn) {
+            permTabBtn.style.display = isActualOwner ? "" : "none";
+        }
+        if (!isActualOwner && settingsActiveTab === "permissions") {
+            switchSettingsTab("menu");
+        }
+    }
+
+    function renderDynamicRoleDropdown() {
+        const panel = document.getElementById("roleDropdownPanel");
+        const roleBtn = document.getElementById("roleSelectBtn");
+        if (!panel) return;
+        if (window._cwAuthRequired) {
+            panel.innerHTML = "";
+            if (roleBtn) roleBtn.style.pointerEvents = "none";
+            return;
+        }
+        if (roleBtn) roleBtn.style.pointerEvents = "";
+
+        const fallbackRoles = [
+            { roleKey: "owner", displayName: "Franchise Owner", baseRoleKey: "owner", isSystem: true },
+            { roleKey: "manager", displayName: "Branch Manager", baseRoleKey: "manager", isSystem: true },
+            { roleKey: "cashier", displayName: "Cashier", baseRoleKey: "cashier", isSystem: true },
+            { roleKey: "kitchen_staff", displayName: "Kitchen Staff", baseRoleKey: "kitchen_staff", isSystem: true },
+            { roleKey: "inventory_manager", displayName: "Inventory Manager", baseRoleKey: "inventory_manager", isSystem: true },
+            { roleKey: "accountant", displayName: "Accountant", baseRoleKey: "accountant", isSystem: true },
+            { roleKey: "delivery_staff", displayName: "Delivery Staff", baseRoleKey: "delivery_staff", isSystem: true },
+            { roleKey: "auditor", displayName: "Auditor", baseRoleKey: "auditor", isSystem: true }
+        ];
+        const source = (Array.isArray(rolesCatalogList) && rolesCatalogList.length > 0 ? rolesCatalogList : fallbackRoles)
+            .filter(r => r.roleKey !== "super_admin");
+
+        panel.innerHTML = source.map((r, idx) => {
+            const isLast = idx === source.length - 1;
+            const iconName = r.roleKey === "owner" ? "crown" : (r.isSystem ? "shield" : "sparkles");
+            return `
+                <div class="role-option" data-role="${escapeHTML(r.roleKey)}" style="padding: 9px 14px; cursor: pointer; ${isLast ? '' : 'border-bottom: 1px solid var(--border);'} display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                    <span style="display:flex; align-items:center; gap:8px; font-weight:700; font-size:0.84rem;">
+                        <i data-lucide="${iconName}" style="width:14px; height:14px;"></i>
+                        <span>${escapeHTML(r.displayName || r.roleKey)}</span>
+                    </span>
+                    ${!r.isSystem ? `<span class="perm-badge-pill perm-badge-custom">Custom</span>` : ''}
+                </div>
+            `;
+        }).join('');
+
+        // Also keep employee creation modal role dropdown aligned
+        const empSelect = document.getElementById("empRoleSelect");
+        if (empSelect && Array.isArray(rolesCatalogList) && rolesCatalogList.length > 0) {
+            const prev = empSelect.value;
+            const customRoles = rolesCatalogList.filter(r => !r.isSystem && r.roleKey !== "owner" && r.roleKey !== "super_admin");
+            const baseOptions = [
+                { val: "Crew Member", label: "Crew Member (Cashier)" },
+                { val: "Kitchen Staff", label: "Kitchen Staff" },
+                { val: "Shift Manager", label: "Shift Manager" },
+                { val: "Store Manager", label: "Store Manager" },
+                { val: "Inventory Manager", label: "Inventory Manager" },
+                { val: "Accountant", label: "Accountant" },
+                { val: "Delivery Staff", label: "Delivery Staff" },
+                { val: "Auditor", label: "Auditor" },
+                ...customRoles.map(cr => ({ val: cr.roleKey, label: `${cr.displayName} (Custom)` }))
+            ];
+            empSelect.innerHTML = baseOptions.map(o => `<option value="${escapeHTML(o.val)}" style="background:#151312; color:#fff;">${escapeHTML(o.label)}</option>`).join('');
+            if (prev && baseOptions.some(o => o.val === prev)) empSelect.value = prev;
+        }
+
+        if (window.lucide && typeof window.lucide.createIcons === "function") {
+            window.lucide.createIcons();
+        }
+    }
+
+    function renderRolePreviewBanner() {
+        const banner = document.getElementById("rolePreviewBanner");
+        if (!banner) return;
+        const isPreview = Boolean(currentUser && currentUser.isPreviewRole && currentUser.roleKey !== "owner" && currentUser.roleKey !== "super_admin");
+        if (!isPreview) {
+            banner.style.display = "none";
+            banner.innerHTML = "";
+            return;
+        }
+        const panelCount = Array.isArray(currentAllowedPanels) ? currentAllowedPanels.length : 0;
+        banner.style.display = "flex";
+        banner.innerHTML = `
+            <div>
+                <strong>Panel Preview Active:</strong> Viewing tailored interface for <strong>${escapeHTML(currentUser.role || currentUser.roleKey)}</strong> (${panelCount} module${panelCount === 1 ? '' : 's'} enabled)
+            </div>
+            <button type="button" id="btnExitRolePreview" class="saas-btn saas-btn-primary" style="padding: 6px 14px; font-size: 0.78rem;">
+                Return to Owner View
+            </button>
+        `;
+    }
+
+    // === 3. ROLE SELECT ROUTER (EVENT DELEGATED FOR DYNAMIC ROLES) ===
+    const roleDropdownPanel = document.getElementById("roleDropdownPanel");
+    if (roleDropdownPanel) {
+        roleDropdownPanel.addEventListener("click", (e) => {
+            const opt = e.target.closest(".role-option");
+            if (!opt) return;
+            e.stopPropagation();
+            const selected = opt.getAttribute("data-role");
+            if (selected) setRole(selected);
         });
     }
 
-    // === 3. ROLE SELECT ROUTER ===
-    const roleSelectors = document.querySelectorAll(".role-option");
-    roleSelectors.forEach(opt => {
-        opt.addEventListener("click", () => {
-            const selected = opt.getAttribute("data-role");
-            setRole(selected);
-        });
-    });
-
     const roleSelectBtn = document.getElementById("roleSelectBtn");
-    const roleDropdownPanel = document.getElementById("roleDropdownPanel");
-    if (roleSelectBtn) {
+    if (roleSelectBtn && roleDropdownPanel) {
         roleSelectBtn.addEventListener("click", (e) => {
             e.stopPropagation();
+            if (window._cwAuthRequired) return;
             roleDropdownPanel.style.display = roleDropdownPanel.style.display === "block" ? "none" : "block";
         });
     }
 
-    document.addEventListener("click", () => {
+    document.addEventListener("click", (e) => {
         if (roleDropdownPanel) roleDropdownPanel.style.display = "none";
+        if (e.target && e.target.closest && e.target.closest("#btnExitRolePreview")) {
+            setRole("owner", "settings-panel");
+            switchSettingsTab("permissions");
+        }
     });
 
     const currentRoleText = document.getElementById("currentRoleText");
@@ -847,19 +996,24 @@ function initApp() {
 
     function applyAuthenticatedUser(serverUser, initialTargetScreen = null, navOptions = {}) {
         const effectiveUser = (serverUser && serverUser.id) ? serverUser : getDirectPosUser("owner");
-        const normRole = String(effectiveUser.normalizedRole || effectiveUser.roleKey || 'owner').toLowerCase();
-        const isPrivilegedOrg = (normRole === 'owner' || normRole === 'super_admin' || normRole === 'accountant' || normRole === 'auditor');
+        const rawRoleKey = String(effectiveUser.roleKey || 'owner').toLowerCase();
+        const baseRole = String(effectiveUser.baseRoleKey || effectiveUser.normalizedRole || rawRoleKey).toLowerCase();
+        const isPrivilegedOrg = (baseRole === 'owner' || baseRole === 'super_admin' || baseRole === 'accountant' || baseRole === 'auditor');
         const isOrgScope = isPrivilegedOrg && (effectiveUser.store === 'All' || !effectiveUser.store);
-        const uiRoleKey = (normRole === 'owner' || normRole === 'super_admin') ? 'owner' : 'bm-adit';
+        const uiRoleKey = (rawRoleKey === 'owner' || rawRoleKey === 'super_admin') ? 'owner' : rawRoleKey;
 
-        currentRole = (normRole === 'owner' || normRole === 'super_admin') ? 'owner' : 'bm';
+        currentRole = (rawRoleKey === 'owner' || rawRoleKey === 'super_admin') ? 'owner' : 'bm';
         currentStore = isOrgScope ? 'All' : (effectiveUser.store || 'ADIT CAMPUS');
+        currentAllowedPanels = Array.isArray(effectiveUser.allowedPanels) ? effectiveUser.allowedPanels : null;
+        currentEffectivePermissions = Array.isArray(effectiveUser.effectivePermissions) ? effectiveUser.effectivePermissions : null;
         currentUser = {
             id: effectiveUser.id,
             name: effectiveUser.name || effectiveUser.id,
-            role: effectiveUser.role || normRole,
-            roleKey: normRole,
-            normalizedRole: normRole,
+            role: effectiveUser.role || rawRoleKey,
+            roleKey: rawRoleKey,
+            baseRoleKey: baseRole,
+            normalizedRole: baseRole,
+            isPreviewRole: Boolean(effectiveUser.isPreviewRole),
             store: currentStore
         };
 
@@ -876,20 +1030,26 @@ function initApp() {
         if (headerUserRole) headerUserRole.textContent = displayRoleText;
         if (headerUserAvatar) headerUserAvatar.textContent = initials;
         if (dashboardWelcomeTitle) dashboardWelcomeTitle.textContent = `Welcome Back, ${currentUser.name}`;
-        enableWriteControls(normRole !== 'auditor');
+        enableWriteControls(baseRole !== 'auditor');
 
         localStorage.setItem("bk_logged_in_user", JSON.stringify({
             id: currentUser.id,
             name: currentUser.name,
             role: currentUser.role,
-            roleKey: normRole,
+            roleKey: rawRoleKey,
+            baseRoleKey: baseRole,
             store: currentUser.store
         }));
         localStorage.setItem("bk_current_role_key", uiRoleKey);
 
+        renderDynamicRoleDropdown();
+        renderRolePreviewBanner();
+        configureSidebarForRoles();
         renderAllLists();
         let nextScreen = initialTargetScreen || "dashboard";
-        if (nextScreen === "settings-panel" && currentRole !== "owner") {
+        if (Array.isArray(currentAllowedPanels) && currentAllowedPanels.length > 0 && !currentAllowedPanels.includes(nextScreen)) {
+            nextScreen = currentAllowedPanels.includes("dashboard") ? "dashboard" : currentAllowedPanels[0];
+        } else if (nextScreen === "settings-panel" && currentRole !== "owner" && (!Array.isArray(currentAllowedPanels) || !currentAllowedPanels.includes("settings-panel"))) {
             nextScreen = "dashboard";
         }
         navigateToScreen(nextScreen, navOptions);
@@ -1013,11 +1173,21 @@ function initApp() {
     }
 
     function switchSettingsTab(tab) {
-        settingsActiveTab = tab === 'general' ? 'general' : 'menu';
+        const isActualOwner = currentUser && !currentUser.isPreviewRole && (currentUser.baseRoleKey === 'owner' || currentUser.baseRoleKey === 'super_admin' || currentUser.roleKey === 'owner' || currentUser.roleKey === 'super_admin');
+        if (tab === 'permissions' && isActualOwner) {
+            settingsActiveTab = 'permissions';
+        } else if (tab === 'general') {
+            settingsActiveTab = 'general';
+        } else {
+            settingsActiveTab = 'menu';
+        }
+
         const menuBtn = document.getElementById('settingsTabBtnMenu');
         const generalBtn = document.getElementById('settingsTabBtnGeneral');
+        const permBtn = document.getElementById('settingsTabBtnPermissions');
         const menuPanel = document.getElementById('settingsTabMenuPanel');
         const generalPanel = document.getElementById('settingsTabGeneralPanel');
+        const permPanel = document.getElementById('settingsTabPermissionsPanel');
 
         if (menuBtn) {
             menuBtn.classList.toggle('active', settingsActiveTab === 'menu');
@@ -1027,8 +1197,18 @@ function initApp() {
             generalBtn.classList.toggle('active', settingsActiveTab === 'general');
             generalBtn.setAttribute('aria-selected', String(settingsActiveTab === 'general'));
         }
+        if (permBtn) {
+            permBtn.style.display = isActualOwner ? '' : 'none';
+            permBtn.classList.toggle('active', settingsActiveTab === 'permissions');
+            permBtn.setAttribute('aria-selected', String(settingsActiveTab === 'permissions'));
+        }
         if (menuPanel) menuPanel.style.display = settingsActiveTab === 'menu' ? 'block' : 'none';
         if (generalPanel) generalPanel.style.display = settingsActiveTab === 'general' ? 'block' : 'none';
+        if (permPanel) permPanel.style.display = settingsActiveTab === 'permissions' ? 'block' : 'none';
+
+        if (settingsActiveTab === 'permissions') {
+            loadAndRenderPermissionsMatrix();
+        }
     }
 
     function applyMenuProductMutationLocally(product, mode = 'upsert') {
@@ -1236,8 +1416,11 @@ function initApp() {
 
         const menuTabBtn = document.getElementById('settingsTabBtnMenu');
         const generalTabBtn = document.getElementById('settingsTabBtnGeneral');
+        const permTabBtn = document.getElementById('settingsTabBtnPermissions');
         if (menuTabBtn) menuTabBtn.addEventListener('click', () => switchSettingsTab('menu'));
         if (generalTabBtn) generalTabBtn.addEventListener('click', () => switchSettingsTab('general'));
+        if (permTabBtn) permTabBtn.addEventListener('click', () => switchSettingsTab('permissions'));
+        if (typeof bindSettingsPermissionsListeners === 'function') bindSettingsPermissionsListeners();
 
         const newCatSelect = document.getElementById('settingsMenuNewCategory');
         const customCatInput = document.getElementById('settingsMenuCustomCategory');
@@ -1799,6 +1982,572 @@ function initApp() {
                 </tr>
             `;
         }).join('');
+    }
+
+    let permLoading = false;
+
+    function syncRolesCatalogFromMatrix() {
+        if (Array.isArray(permMatrixData && permMatrixData.roles)) {
+            rolesCatalogList = permMatrixData.roles.slice();
+            if (typeof renderDynamicRoleDropdown === 'function') {
+                renderDynamicRoleDropdown();
+            }
+        }
+    }
+
+    function renderPermissionsRoleList() {
+        const listEl = document.getElementById('permRoleListContainer');
+        const badgeEl = document.getElementById('permRolesCountBadge');
+        const roles = Array.isArray(permMatrixData && permMatrixData.roles) ? permMatrixData.roles : [];
+        if (badgeEl) badgeEl.textContent = String(roles.length);
+        if (!listEl) return;
+
+        if (roles.length === 0) {
+            listEl.innerHTML = `<div style="color: var(--text-tertiary); font-size: 0.84rem;">No roles loaded.</div>`;
+            return;
+        }
+
+        listEl.innerHTML = roles.map(r => {
+            const isSelected = r.roleKey === permSelectedRoleKey;
+            const panelCount = Array.isArray(r.panels) ? r.panels.length : 0;
+            const badgeHtml = r.isLocked
+                ? `<span class="perm-badge-pill perm-badge-lock">Locked</span>`
+                : (!r.isSystem
+                    ? `<span class="perm-badge-pill perm-badge-custom">Custom</span>`
+                    : `<span class="perm-badge-pill perm-badge-count">${panelCount} panels</span>`);
+            return `
+                <button type="button" class="perm-role-btn ${isSelected ? 'active' : ''}" data-perm-role-key="${escapeHTML(r.roleKey)}">
+                    <div style="min-width:0;">
+                        <div class="perm-role-btn-title">${escapeHTML(r.displayName || r.roleKey)}</div>
+                        <div class="perm-role-btn-meta">${escapeHTML(r.roleKey)}${r.isLocked ? ' · Full Access' : ` · ${panelCount} panels · ${(Array.isArray(r.permissions) ? r.permissions.length : 0)} perms`}</div>
+                    </div>
+                    ${badgeHtml}
+                </button>
+            `;
+        }).join('');
+    }
+
+    function renderPermissionsEditor() {
+        const container = document.getElementById('permRoleEditorContainer');
+        if (!container) return;
+
+        const roles = Array.isArray(permMatrixData && permMatrixData.roles) ? permMatrixData.roles : [];
+        const role = roles.find(r => r.roleKey === permSelectedRoleKey) || roles[0] || null;
+        if (!role) {
+            container.innerHTML = `<div style="color: var(--text-tertiary); font-size: 0.88rem;">Select a role on the left to configure its panels and permissions.</div>`;
+            return;
+        }
+        permSelectedRoleKey = role.roleKey;
+
+        const panelCatalog = Array.isArray(permMatrixData.panelCatalog) ? permMatrixData.panelCatalog : [];
+        const capCatalog = Array.isArray(permMatrixData.capabilityCatalog) ? permMatrixData.capabilityCatalog : [];
+        const selectedPanels = new Set(Array.isArray(role.panels) ? role.panels : []);
+        const selectedPerms = new Set(Array.isArray(role.permissions) ? role.permissions : []);
+        const lockedAttr = role.isLocked ? 'disabled' : '';
+
+        const panelGroups = new Map();
+        panelCatalog.forEach(p => {
+            const grp = p.group || 'Modules';
+            if (!panelGroups.has(grp)) panelGroups.set(grp, []);
+            panelGroups.get(grp).push(p);
+        });
+
+        const capGroups = new Map();
+        capCatalog.forEach(c => {
+            const grp = c.group || 'Capabilities';
+            if (!capGroups.has(grp)) capGroups.set(grp, []);
+            capGroups.get(grp).push(c);
+        });
+
+        const panelsHtml = Array.from(panelGroups.entries()).map(([groupName, items]) => `
+            <div class="perm-group-block">
+                <div class="perm-group-title">
+                    <span>${escapeHTML(groupName)}</span>
+                </div>
+                <div class="perm-check-grid">
+                    ${items.map(p => {
+                        const checked = selectedPanels.has(p.id) ? 'checked' : '';
+                        return `
+                            <label class="perm-check-item">
+                                <input type="checkbox" data-perm-panel-check="${escapeHTML(p.id)}" ${checked} ${lockedAttr}>
+                                <div>
+                                    <div class="perm-check-label">${escapeHTML(p.label || p.id)}</div>
+                                    <div class="perm-check-desc">${escapeHTML(p.id)}</div>
+                                </div>
+                            </label>
+                        `;
+                    }).join('')}
+                </div>
+            </div>
+        `).join('');
+
+        const capsHtml = Array.from(capGroups.entries()).map(([groupName, items]) => `
+            <div class="perm-group-block">
+                <div class="perm-group-title">
+                    <span>${escapeHTML(groupName)}</span>
+                </div>
+                <div class="perm-check-grid">
+                    ${items.map(c => {
+                        const permKey = c.perm || c.key || '';
+                        const checked = selectedPerms.has(permKey) ? 'checked' : '';
+                        const riskTag = c.risk === 'high'
+                            ? `<span class="perm-risk-tag perm-risk-high">HIGH RISK</span>`
+                            : (c.risk === 'elevated' ? `<span class="perm-risk-tag perm-risk-elevated">ELEVATED</span>` : '');
+                        return `
+                            <label class="perm-check-item">
+                                <input type="checkbox" data-perm-cap-check="${escapeHTML(permKey)}" ${checked} ${lockedAttr}>
+                                <div>
+                                    <div class="perm-check-label">${escapeHTML(c.label || permKey)}${riskTag}</div>
+                                    <div class="perm-check-desc">${escapeHTML(c.description || permKey)}</div>
+                                </div>
+                            </label>
+                        `;
+                    }).join('')}
+                </div>
+            </div>
+        `).join('');
+
+        const actionButtonsHtml = `
+            <button type="button" class="saas-btn saas-btn-secondary" data-perm-preview-role="${escapeHTML(role.roleKey)}" title="Preview the POS sidebar &amp; screens as this role">
+                <i data-lucide="eye"></i> Preview This Panel
+            </button>
+            ${role.isLocked ? '' : `
+                ${role.isSystem
+                    ? `<button type="button" class="saas-btn saas-btn-secondary" data-perm-reset-role="${escapeHTML(role.roleKey)}">Reset Defaults</button>`
+                    : `<button type="button" class="saas-btn saas-btn-danger" data-perm-delete-role="${escapeHTML(role.roleKey)}">Delete Role</button>`}
+                <button type="button" class="saas-btn saas-btn-primary" data-perm-save-role="${escapeHTML(role.roleKey)}">
+                    <i data-lucide="save"></i> Save Role Access
+                </button>
+            `}
+        `;
+
+        container.innerHTML = `
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:14px; flex-wrap:wrap; margin-bottom:16px; padding-bottom:14px; border-bottom:1px solid var(--border);">
+                <div style="min-width:220px; flex:1;">
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <h3 style="margin:0; font-size:1.05rem;">${escapeHTML(role.displayName || role.roleKey)}</h3>
+                        ${role.isLocked
+                            ? `<span class="perm-badge-pill perm-badge-lock">Locked System Role</span>`
+                            : (!role.isSystem ? `<span class="perm-badge-pill perm-badge-custom">Custom Role</span>` : `<span class="perm-badge-pill perm-badge-count">Built-in Role</span>`)}
+                    </div>
+                    <p style="margin:4px 0 0 0; font-size:0.8rem; color:var(--text-tertiary);">
+                        ${escapeHTML(role.description || 'Configure sidebar modules and server API capabilities for this role.')}
+                    </p>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                    ${actionButtonsHtml}
+                </div>
+            </div>
+
+            ${role.isLocked
+                ? `<div style="background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); border-radius:8px; padding:10px 14px; font-size:0.82rem; color:var(--text-primary); margin-bottom:16px;">
+                        This administrative role always retains full POS &amp; security access to prevent accidental Owner lockout.
+                   </div>`
+                : `
+                    <div style="display:grid; grid-template-columns:1fr 1.6fr; gap:12px; margin-bottom:18px;">
+                        <div class="saas-form-group" style="margin-bottom:0;">
+                            <label class="saas-form-label" for="permEditRoleDisplayName">Role Title</label>
+                            <input type="text" id="permEditRoleDisplayName" class="saas-form-input" value="${escapeHTML(role.displayName || role.roleKey)}" maxlength="60">
+                        </div>
+                        <div class="saas-form-group" style="margin-bottom:0;">
+                            <label class="saas-form-label" for="permEditRoleDescription">Role Description</label>
+                            <input type="text" id="permEditRoleDescription" class="saas-form-input" value="${escapeHTML(role.description || '')}" maxlength="200">
+                        </div>
+                    </div>
+                `}
+
+            <div style="margin-bottom: 22px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+                    <div>
+                        <h4 style="margin:0; font-size:0.92rem; color:var(--text-primary);">Sidebar Panels (Created UI Panel)</h4>
+                        <div style="font-size:0.75rem; color:var(--text-tertiary);">Only checked panels appear in this role's sidebar navigation and URL router.</div>
+                    </div>
+                    ${role.isLocked ? '' : `
+                        <div style="display:flex; gap:6px;">
+                            <button type="button" class="saas-btn saas-btn-secondary" style="padding:5px 10px; font-size:0.75rem;" data-perm-select-all-panels="1">Select All</button>
+                            <button type="button" class="saas-btn saas-btn-secondary" style="padding:5px 10px; font-size:0.75rem;" data-perm-select-min-panels="1">Dashboard Only</button>
+                        </div>
+                    `}
+                </div>
+                ${panelsHtml}
+            </div>
+
+            <div>
+                <div style="margin-bottom:10px;">
+                    <h4 style="margin:0; font-size:0.92rem; color:var(--text-primary);">Feature &amp; API Permissions (Server-Enforced)</h4>
+                    <div style="font-size:0.75rem; color:var(--text-tertiary);">Controls backend route authorization in Cloudflare Workers &amp; Express APIs.</div>
+                </div>
+                ${capsHtml}
+            </div>
+        `;
+
+        if (window.lucide && typeof window.lucide.createIcons === 'function') {
+            window.lucide.createIcons();
+        }
+    }
+
+    function renderPermissionsEmployeesTable() {
+        const tbody = document.getElementById('permEmployeesTableBody');
+        const countEl = document.getElementById('permEmpCountBadge');
+        const searchEl = document.getElementById('permEmpSearchInput');
+        const allEmps = Array.isArray(permMatrixData && permMatrixData.employees) ? permMatrixData.employees : [];
+        const query = searchEl ? String(searchEl.value || '').trim().toLowerCase() : '';
+
+        const filtered = allEmps.filter(emp => {
+            if (!query) return true;
+            return String(emp.name || '').toLowerCase().includes(query)
+                || String(emp.id || '').toLowerCase().includes(query)
+                || String(emp.role || '').toLowerCase().includes(query)
+                || String(emp.roleKey || '').toLowerCase().includes(query)
+                || String(emp.store || '').toLowerCase().includes(query);
+        });
+
+        if (countEl) countEl.textContent = `${filtered.length} staff`;
+        if (!tbody) return;
+
+        if (filtered.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding:18px; color:var(--text-tertiary);">No matching staff accounts found.</td></tr>`;
+            return;
+        }
+
+        const roles = Array.isArray(permMatrixData.roles) ? permMatrixData.roles : [];
+        const assignableRoles = roles.filter(r => r.roleKey !== 'super_admin');
+        const storeChoices = Array.from(new Set(['ADIT CAMPUS', 'All', ...allEmps.map(e => String(e.store || '').trim()).filter(Boolean)]));
+
+        tbody.innerHTML = filtered.map(emp => {
+            const empId = String(emp.id || '');
+            const empRoleKey = String(emp.roleKey || 'cashier').trim().toLowerCase();
+            const isSelfOwner = currentUser && String(currentUser.id) === empId && (empRoleKey === 'owner' || empRoleKey === 'super_admin');
+            const roleOptionsHtml = assignableRoles.map(r => {
+                const selected = r.roleKey === empRoleKey ? 'selected' : '';
+                return `<option value="${escapeHTML(r.roleKey)}" ${selected}>${escapeHTML(r.displayName || r.roleKey)}</option>`;
+            }).join('');
+            const currentStoreVal = String(emp.store || 'ADIT CAMPUS');
+            const storeOptionsHtml = storeChoices.map(st => {
+                const selected = st === currentStoreVal ? 'selected' : '';
+                return `<option value="${escapeHTML(st)}" ${selected}>${escapeHTML(st)}</option>`;
+            }).join('');
+
+            return `
+                <tr data-emp-id="${escapeHTML(empId)}">
+                    <td>
+                        <div style="font-weight:700; color:var(--text-primary);">${escapeHTML(emp.name || empId)}</div>
+                        <div style="font-size:0.74rem; color:var(--text-tertiary);">${escapeHTML(empId)} · ${escapeHTML(emp.status || 'Active')}</div>
+                    </td>
+                    <td style="font-size:0.82rem; color:var(--text-secondary);">${escapeHTML(emp.mobile || '—')}</td>
+                    <td>
+                        <span class="perm-badge-pill ${empRoleKey === 'owner' ? 'perm-badge-lock' : 'perm-badge-count'}">
+                            ${escapeHTML(emp.role || empRoleKey)}
+                        </span>
+                    </td>
+                    <td>
+                        <select class="saas-form-select perm-emp-role-select" aria-label="Assign role for ${escapeHTML(emp.name || empId)}" ${isSelfOwner ? 'disabled' : ''}>
+                            ${roleOptionsHtml}
+                        </select>
+                    </td>
+                    <td>
+                        <select class="saas-form-select perm-emp-store-select" aria-label="Assign branch for ${escapeHTML(emp.name || empId)}" ${isSelfOwner ? 'disabled' : ''}>
+                            ${storeOptionsHtml}
+                        </select>
+                    </td>
+                    <td style="text-align:right;">
+                        ${isSelfOwner
+                            ? `<span style="font-size:0.75rem; color:var(--text-tertiary);">Active Owner</span>`
+                            : `<button type="button" class="saas-btn saas-btn-primary" style="padding:6px 12px; font-size:0.78rem;" data-perm-assign-emp="${escapeHTML(empId)}">Apply</button>`}
+                    </td>
+                </tr>
+            `;
+        }).join('');
+    }
+
+    async function loadAndRenderPermissionsMatrix() {
+        bindSettingsPermissionsListeners();
+        if (permLoading) return;
+        permLoading = true;
+        const editorEl = document.getElementById('permRoleEditorContainer');
+        if (editorEl && (!permMatrixData.roles || permMatrixData.roles.length === 0)) {
+            editorEl.innerHTML = `<div style="color: var(--text-tertiary); font-size: 0.88rem;">Loading roles &amp; permissions matrix...</div>`;
+        }
+        try {
+            const res = await fetch(`${API_BASE}/api/permissions/matrix`);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(data.error || `HTTP ${res.status}`);
+            }
+            permMatrixData = {
+                roles: Array.isArray(data.roles) ? data.roles : [],
+                employees: Array.isArray(data.employees) ? data.employees : [],
+                panelCatalog: Array.isArray(data.panelCatalog) ? data.panelCatalog : [],
+                capabilityCatalog: Array.isArray(data.capabilityCatalog) ? data.capabilityCatalog : []
+            };
+            syncRolesCatalogFromMatrix();
+            if (!permMatrixData.roles.some(r => r.roleKey === permSelectedRoleKey)) {
+                const preferred = permMatrixData.roles.find(r => r.roleKey === 'manager') || permMatrixData.roles[0];
+                permSelectedRoleKey = preferred ? preferred.roleKey : 'manager';
+            }
+            renderPermissionsRoleList();
+            renderPermissionsEditor();
+            renderPermissionsEmployeesTable();
+        } catch (err) {
+            if (editorEl) {
+                editorEl.innerHTML = `<div style="color: var(--danger); font-size: 0.86rem;">Unable to load permissions matrix: ${escapeHTML(err.message || 'Access denied')}</div>`;
+            }
+        } finally {
+            permLoading = false;
+        }
+    }
+
+    function bindSettingsPermissionsListeners() {
+        if (permListenersBound) return;
+        permListenersBound = true;
+
+        const toggleCreateBtn = document.getElementById('btnPermToggleCreateRole');
+        const createBox = document.getElementById('permCreateRoleBox');
+        const cancelCreateBtn = document.getElementById('btnPermCancelNewRole');
+        const submitCreateBtn = document.getElementById('btnPermSubmitNewRole');
+
+        if (toggleCreateBtn && createBox) {
+            toggleCreateBtn.addEventListener('click', () => {
+                const open = createBox.style.display === 'none' || !createBox.style.display;
+                createBox.style.display = open ? 'block' : 'none';
+                if (open) {
+                    const nameIn = document.getElementById('permNewRoleNameInput');
+                    if (nameIn) nameIn.focus();
+                }
+            });
+        }
+        if (cancelCreateBtn && createBox) {
+            cancelCreateBtn.addEventListener('click', () => {
+                createBox.style.display = 'none';
+            });
+        }
+        if (submitCreateBtn) {
+            submitCreateBtn.addEventListener('click', async () => {
+                const nameInput = document.getElementById('permNewRoleNameInput');
+                const baseSelect = document.getElementById('permNewRoleBaseSelect');
+                const descInput = document.getElementById('permNewRoleDescInput');
+                const displayName = String((nameInput && nameInput.value) || '').trim();
+                const baseRoleKey = String((baseSelect && baseSelect.value) || 'cashier').trim();
+                const description = String((descInput && descInput.value) || '').trim();
+                if (displayName.length < 2) {
+                    showToast('Please enter a role name of at least 2 characters.');
+                    return;
+                }
+                const roles = Array.isArray(permMatrixData.roles) ? permMatrixData.roles : [];
+                const baseTemplate = roles.find(r => r.roleKey === baseRoleKey) || { panels: ['dashboard', 'billing'], permissions: [] };
+                submitCreateBtn.disabled = true;
+                try {
+                    const res = await fetch(`${API_BASE}/api/permissions/roles`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            displayName,
+                            baseRoleKey,
+                            description,
+                            panels: Array.isArray(baseTemplate.panels) && baseTemplate.panels.length ? baseTemplate.panels : ['dashboard'],
+                            permissions: Array.isArray(baseTemplate.permissions) ? baseTemplate.permissions : []
+                        })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+                    permMatrixData.roles = Array.isArray(data.roles) ? data.roles : permMatrixData.roles;
+                    if (data.role && data.role.roleKey) permSelectedRoleKey = data.role.roleKey;
+                    syncRolesCatalogFromMatrix();
+                    if (nameInput) nameInput.value = '';
+                    if (descInput) descInput.value = '';
+                    if (createBox) createBox.style.display = 'none';
+                    renderPermissionsRoleList();
+                    renderPermissionsEditor();
+                    renderPermissionsEmployeesTable();
+                    showToast(`Created custom role "${displayName}". Customize its panels below and click Save.`);
+                } catch (err) {
+                    showToast(`Failed to create role: ${err.message}`);
+                } finally {
+                    submitCreateBtn.disabled = false;
+                }
+            });
+        }
+
+        const roleListEl = document.getElementById('permRoleListContainer');
+        if (roleListEl) {
+            roleListEl.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-perm-role-key]');
+                if (!btn) return;
+                permSelectedRoleKey = btn.getAttribute('data-perm-role-key') || 'manager';
+                renderPermissionsRoleList();
+                renderPermissionsEditor();
+            });
+        }
+
+        const editorEl = document.getElementById('permRoleEditorContainer');
+        if (editorEl) {
+            editorEl.addEventListener('change', (e) => {
+                const panelChk = e.target.closest('[data-perm-panel-check]');
+                if (panelChk && panelChk.checked) {
+                    const pid = panelChk.getAttribute('data-perm-panel-check');
+                    const def = (permMatrixData.panelCatalog || []).find(x => x.id === pid);
+                    if (def && Array.isArray(def.defaultPerms)) {
+                        def.defaultPerms.forEach(dp => {
+                            const capInput = editorEl.querySelector(`input[data-perm-cap-check="${CSS.escape(dp)}"]`);
+                            if (capInput && !capInput.disabled) capInput.checked = true;
+                        });
+                    }
+                }
+            });
+
+            editorEl.addEventListener('click', async (e) => {
+                const selAllBtn = e.target.closest('[data-perm-select-all-panels]');
+                if (selAllBtn) {
+                    editorEl.querySelectorAll('input[data-perm-panel-check]:not(:disabled)').forEach(chk => { chk.checked = true; });
+                    return;
+                }
+                const selMinBtn = e.target.closest('[data-perm-select-min-panels]');
+                if (selMinBtn) {
+                    editorEl.querySelectorAll('input[data-perm-panel-check]:not(:disabled)').forEach(chk => {
+                        chk.checked = chk.getAttribute('data-perm-panel-check') === 'dashboard';
+                    });
+                    return;
+                }
+
+                const previewBtn = e.target.closest('[data-perm-preview-role]');
+                if (previewBtn) {
+                    const rk = previewBtn.getAttribute('data-perm-preview-role');
+                    const roleObj = (permMatrixData.roles || []).find(r => r.roleKey === rk);
+                    const panels = (roleObj && Array.isArray(roleObj.panels)) ? roleObj.panels : ['dashboard'];
+                    const targetScreen = panels.includes('dashboard') ? 'dashboard' : (panels[0] || 'dashboard');
+                    setRole(rk, targetScreen);
+                    showToast(`Previewing tailored panel for "${(roleObj && roleObj.displayName) || rk}".`);
+                    return;
+                }
+
+                const saveBtn = e.target.closest('[data-perm-save-role]');
+                if (saveBtn) {
+                    const rk = saveBtn.getAttribute('data-perm-save-role');
+                    const roleObj = (permMatrixData.roles || []).find(r => r.roleKey === rk);
+                    const panels = Array.from(editorEl.querySelectorAll('input[data-perm-panel-check]:checked')).map(c => c.getAttribute('data-perm-panel-check'));
+                    const permissions = Array.from(editorEl.querySelectorAll('input[data-perm-cap-check]:checked')).map(c => c.getAttribute('data-perm-cap-check'));
+                    if (panels.length === 0) {
+                        showToast('Select at least one sidebar panel for this role.');
+                        return;
+                    }
+                    const displayInput = document.getElementById('permEditRoleDisplayName');
+                    const descInput = document.getElementById('permEditRoleDescription');
+                    saveBtn.disabled = true;
+                    try {
+                        const res = await fetch(`${API_BASE}/api/permissions/roles/${encodeURIComponent(rk)}`, {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                displayName: displayInput ? displayInput.value.trim() : (roleObj && roleObj.displayName),
+                                baseRoleKey: (roleObj && roleObj.baseRoleKey) || 'cashier',
+                                description: descInput ? descInput.value.trim() : '',
+                                panels,
+                                permissions
+                            })
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+                        permMatrixData.roles = Array.isArray(data.roles) ? data.roles : permMatrixData.roles;
+                        syncRolesCatalogFromMatrix();
+                        renderPermissionsRoleList();
+                        renderPermissionsEditor();
+                        renderPermissionsEmployeesTable();
+                        showToast(`Saved access & sidebar panel for "${(data.role && data.role.displayName) || rk}".`);
+                    } catch (err) {
+                        showToast(`Failed to save role access: ${err.message}`);
+                    } finally {
+                        saveBtn.disabled = false;
+                    }
+                    return;
+                }
+
+                const resetBtn = e.target.closest('[data-perm-reset-role]');
+                if (resetBtn) {
+                    const rk = resetBtn.getAttribute('data-perm-reset-role');
+                    resetBtn.disabled = true;
+                    try {
+                        const res = await fetch(`${API_BASE}/api/permissions/roles/${encodeURIComponent(rk)}/reset`, { method: 'POST' });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+                        permMatrixData.roles = Array.isArray(data.roles) ? data.roles : permMatrixData.roles;
+                        syncRolesCatalogFromMatrix();
+                        renderPermissionsRoleList();
+                        renderPermissionsEditor();
+                        renderPermissionsEmployeesTable();
+                        showToast(`Reset "${rk}" to factory default access.`);
+                    } catch (err) {
+                        showToast(`Reset failed: ${err.message}`);
+                    } finally {
+                        resetBtn.disabled = false;
+                    }
+                    return;
+                }
+
+                const deleteBtn = e.target.closest('[data-perm-delete-role]');
+                if (deleteBtn) {
+                    const rk = deleteBtn.getAttribute('data-perm-delete-role');
+                    deleteBtn.disabled = true;
+                    try {
+                        const res = await fetch(`${API_BASE}/api/permissions/roles/${encodeURIComponent(rk)}`, { method: 'DELETE' });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+                        permMatrixData.roles = Array.isArray(data.roles) ? data.roles : permMatrixData.roles;
+                        permSelectedRoleKey = 'manager';
+                        syncRolesCatalogFromMatrix();
+                        renderPermissionsRoleList();
+                        renderPermissionsEditor();
+                        renderPermissionsEmployeesTable();
+                        showToast(`Deleted custom role "${rk}".`);
+                    } catch (err) {
+                        showToast(`Delete blocked: ${err.message}`);
+                    } finally {
+                        deleteBtn.disabled = false;
+                    }
+                }
+            });
+        }
+
+        const empSearch = document.getElementById('permEmpSearchInput');
+        if (empSearch) {
+            empSearch.addEventListener('input', () => renderPermissionsEmployeesTable());
+        }
+
+        const empTbody = document.getElementById('permEmployeesTableBody');
+        if (empTbody) {
+            empTbody.addEventListener('click', async (e) => {
+                const applyBtn = e.target.closest('[data-perm-assign-emp]');
+                if (!applyBtn) return;
+                const empId = applyBtn.getAttribute('data-perm-assign-emp');
+                const row = applyBtn.closest('tr[data-emp-id]');
+                if (!empId || !row) return;
+                const roleSel = row.querySelector('.perm-emp-role-select');
+                const storeSel = row.querySelector('.perm-emp-store-select');
+                const roleKey = roleSel ? roleSel.value : 'cashier';
+                const store = storeSel ? storeSel.value : 'ADIT CAMPUS';
+                applyBtn.disabled = true;
+                try {
+                    const res = await fetch(`${API_BASE}/api/employees/${encodeURIComponent(empId)}/role`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ roleKey, store })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+                    if (data.employee && data.employee.id) {
+                        permMatrixData.employees = (permMatrixData.employees || []).map(x => String(x.id) === String(data.employee.id) ? data.employee : x);
+                        if (employees && employees[data.employee.id]) {
+                            employees[data.employee.id] = { ...employees[data.employee.id], ...data.employee };
+                        }
+                    }
+                    renderPermissionsEmployeesTable();
+                    showToast(`Updated ${data.employee && data.employee.name ? data.employee.name : empId} to ${data.employee && data.employee.role ? data.employee.role : roleKey} (${store}).`);
+                } catch (err) {
+                    showToast(`Assignment failed: ${err.message}`);
+                } finally {
+                    applyBtn.disabled = false;
+                }
+            });
+        }
     }
 
     function renderSettingsScreen(force = false) {
@@ -7928,8 +8677,10 @@ function initApp() {
 
     // Nav Item Click router
     function navigateToScreen(screenId, navOptions = {}) {
-        if (screenId === "settings-panel" && currentRole !== "owner") {
-            screenId = "dashboard";
+        if (Array.isArray(currentAllowedPanels) && currentAllowedPanels.length > 0 && !currentAllowedPanels.includes(screenId)) {
+            screenId = currentAllowedPanels.includes("dashboard") ? "dashboard" : currentAllowedPanels[0];
+        } else if (screenId === "settings-panel" && currentRole !== "owner" && (!Array.isArray(currentAllowedPanels) || !currentAllowedPanels.includes("settings-panel"))) {
+            screenId = (Array.isArray(currentAllowedPanels) && currentAllowedPanels.includes("dashboard")) ? "dashboard" : ((Array.isArray(currentAllowedPanels) && currentAllowedPanels[0]) || "dashboard");
         }
         currentActiveScreen = screenId;
         const screens = document.querySelectorAll(".app-screen");
@@ -8207,14 +8958,23 @@ function initApp() {
             e.preventDefault();
             const name = document.getElementById("empNameInput").value;
             const mobile = document.getElementById("empMobileInput").value;
-            const designation = document.getElementById("empRoleSelect").value;
+            const designationRaw = document.getElementById("empRoleSelect").value;
             const store = document.getElementById("empStoreSelect").value;
             const salary = parseFloat(document.getElementById("empSalaryInput").value) || 0;
             
-            let roleKey = "staff";
-            if (designation === "Kitchen Staff") roleKey = "kitchen";
-            else if (designation.includes("Manager")) roleKey = "sm";
-            else if (designation.includes("Admin")) roleKey = "admin";
+            const customRoleMatch = Array.isArray(rolesCatalogList)
+                ? rolesCatalogList.find(r => !r.isSystem && r.roleKey === String(designationRaw || '').trim().toLowerCase())
+                : null;
+            let designation = customRoleMatch ? customRoleMatch.displayName : designationRaw;
+            let roleKey = "cashier";
+            if (customRoleMatch) roleKey = customRoleMatch.roleKey;
+            else if (designationRaw === "Kitchen Staff") roleKey = "kitchen_staff";
+            else if (designationRaw === "Inventory Manager") roleKey = "inventory_manager";
+            else if (designationRaw === "Accountant") roleKey = "accountant";
+            else if (designationRaw === "Delivery Staff") roleKey = "delivery_staff";
+            else if (designationRaw === "Auditor") roleKey = "auditor";
+            else if (designationRaw.includes("Manager")) roleKey = "manager";
+            else if (designationRaw.includes("Admin")) roleKey = "super_admin";
             
             try {
                 const res = await fetch(`${API_BASE}/api/employees`, {
@@ -17787,18 +18547,35 @@ function initApp() {
     async function bootstrapSession() {
         if (_cwBootstrapPromise) return _cwBootstrapPromise;
         _cwBootstrapPromise = (async () => {
-            let resolvedUser = getDirectPosUser(localStorage.getItem("bk_current_role_key") || "owner");
+            let resolvedUser = null;
             let authRequired = false;
             try {
                 const res = await fetch(`${API_BASE}/api/auth/me`);
                 if (res.ok) {
                     const data = await res.json().catch(() => null);
+                    if (Array.isArray(data && data.rolesCatalog)) {
+                        rolesCatalogList = data.rolesCatalog;
+                    }
                     if (data && data.user) {
-                        resolvedUser = data.user;
                         authRequired = !Boolean(data.user.directNoLogin);
+                        const savedPref = (!authRequired && localStorage.getItem("bk_current_role_key"))
+                            ? String(localStorage.getItem("bk_current_role_key")).trim().toLowerCase()
+                            : "owner";
+                        if (!authRequired && savedPref && savedPref !== "owner" && savedPref !== "super_admin") {
+                            resolvedUser = getDirectPosUser(savedPref);
+                        } else {
+                            resolvedUser = {
+                                ...data.user,
+                                allowedPanels: Array.isArray(data.allowedPanels) ? data.allowedPanels : data.user.allowedPanels,
+                                effectivePermissions: Array.isArray(data.permissions) ? data.permissions : data.user.effectivePermissions
+                            };
+                        }
                     }
                 }
             } catch (e) {}
+            if (!resolvedUser) {
+                resolvedUser = getDirectPosUser(localStorage.getItem("bk_current_role_key") || "owner");
+            }
             window._cwAuthenticated = true;
             window._cwAuthRequired = authRequired;
             applyAuthenticatedUser(resolvedUser, resolveScreenIdFromLocation(), { historyMode: "replace" });

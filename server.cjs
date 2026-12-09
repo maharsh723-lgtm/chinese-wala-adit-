@@ -74,6 +74,14 @@ const {
   rotateTableQrToken
 } = require('./lib/qrService.js');
 const {
+  assignEmployeeRoleAndBranch,
+  deleteCustomRole,
+  getPermissionMatrixForAdmin,
+  listRolesWithAccess,
+  resetRoleToDefault,
+  upsertRolePermissions
+} = require('./lib/rolePermissionsService.js');
+const {
   adminResetEmployeePassword,
   appendSecurityAudit,
   authenticateHttpRequest,
@@ -105,6 +113,7 @@ function getPdfParser() {
 }
 
 const sqliteDbAdapter = {
+  rawDb: db,
   first: async (sql, params = []) => db.prepare(sql).get(...params) || null,
   all: async (sql, params = []) => db.prepare(sql).all(...params),
   run: async (sql, params = []) => db.prepare(sql).run(...params)
@@ -805,11 +814,24 @@ app.post('/api/employees', authenticateToken, async (req, res) => {
     const { id, name, mobile, role, shiftStart, roleKey, password, status, store, activePunch, history, salary } = req.body || {};
     const auth = requirePerm(req, res, PERMISSIONS.STAFF_WRITE, store || null);
     if (!auth) return;
-    const requestedRole = normalizeRoleKey(roleKey || role || 'cashier');
-    if (!canAssignRole(auth.roleKey, requestedRole)) {
+    const rawRoleInput = String(roleKey || role || 'cashier').trim();
+    const builtinRole = normalizeRoleKey(rawRoleInput);
+    let finalRoleKey = builtinRole;
+    let finalRoleLabel = role;
+    let allowCustom = false;
+    if (!builtinRole) {
+      const rolesList = await listRolesWithAccess({ dbAdapter: sqliteDbAdapter, cacheKey: db });
+      const customMatch = rolesList.find((r) => r.roleKey === rawRoleInput.toLowerCase());
+      if (customMatch) {
+        finalRoleKey = customMatch.roleKey;
+        finalRoleLabel = customMatch.displayName || role;
+        allowCustom = true;
+      }
+    }
+    if (!finalRoleKey || !canAssignRole(auth.baseRoleKey || auth.roleKey, finalRoleKey, { allowCustomRoleKey: allowCustom })) {
       return res.status(403).json({ error: 'Forbidden: cannot create an account with equal or higher privileges.' });
     }
-    const minPwLen = (requestedRole === 'owner' || requestedRole === 'super_admin') ? 12 : 10;
+    const minPwLen = (finalRoleKey === 'owner' || finalRoleKey === 'super_admin') ? 12 : 10;
     const pwStrength = validatePasswordStrength(String(password || ''), { minLength: minPwLen });
     if (!pwStrength.ok) {
       return res.status(400).json({ error: pwStrength.error });
@@ -827,10 +849,10 @@ app.post('/api/employees', authenticateToken, async (req, res) => {
     `).run(
       id,
       name,
-      role,
+      finalRoleLabel,
       mobile,
       shiftStart,
-      roleKey,
+      finalRoleKey,
       hashPassword(String(password).trim()),
       status || 'Active',
       assignedStore,
@@ -838,7 +860,7 @@ app.post('/api/employees', authenticateToken, async (req, res) => {
       JSON.stringify(history || []),
       salary || 0
     );
-    await appendSecurityAudit({ dbAdapter: sqliteDbAdapter, action: 'EMPLOYEE_CREATED', user: req.user, resourceType: 'employee', resourceId: id, result: 'SUCCESS', details: { roleKey, store: assignedStore }, ip: resolveClientIp(req) });
+    await appendSecurityAudit({ dbAdapter: sqliteDbAdapter, action: 'EMPLOYEE_CREATED', user: req.user, resourceType: 'employee', resourceId: id, result: 'SUCCESS', details: { roleKey: finalRoleKey, store: assignedStore }, ip: resolveClientIp(req) });
     res.json({ success: true });
   } catch (err) {
     console.error('Error creating employee:', err);
@@ -5186,12 +5208,117 @@ app.post('/api/auth/bootstrap', async (req, res) => {
   }
 });
 
-app.get('/api/auth/me', authenticateTokenAllowMfaPending, (req, res) => {
+app.get('/api/auth/me', authenticateTokenAllowMfaPending, async (req, res) => {
   res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const effectivePerms = Array.isArray(req.user.effectivePermissions)
+    ? req.user.effectivePermissions
+    : Array.from(getPermissionsForRole(req.user.normalizedRole || req.user.roleKey));
+  const baseRole = req.user.baseRoleKey || req.user.normalizedRole || 'cashier';
+  const canPreviewRoles = Boolean(req.user.directNoLogin || baseRole === 'owner' || baseRole === 'super_admin');
+  const rolesCatalog = canPreviewRoles
+    ? await listRolesWithAccess({ dbAdapter: sqliteDbAdapter, cacheKey: db })
+    : [];
   res.json({
     user: sanitizeEmployeePublicProfile(req.user),
-    permissions: Array.from(getPermissionsForRole(req.user.normalizedRole || req.user.roleKey))
+    permissions: effectivePerms,
+    allowedPanels: Array.isArray(req.user.allowedPanels) ? req.user.allowedPanels : ['dashboard'],
+    ...(canPreviewRoles ? { rolesCatalog } : {})
   });
+});
+
+app.get('/api/permissions/matrix', authenticateToken, async (req, res) => {
+  try {
+    const out = await getPermissionMatrixForAdmin({ dbAdapter: sqliteDbAdapter, user: req.user, cacheKey: db });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('Error loading permissions matrix:', err);
+    res.status(500).json({ error: 'Failed to load permissions matrix.' });
+  }
+});
+
+app.post('/api/permissions/roles', authenticateToken, async (req, res) => {
+  try {
+    const out = await upsertRolePermissions({
+      dbAdapter: sqliteDbAdapter,
+      actor: req.user,
+      body: req.body || {},
+      isCreate: true,
+      cacheKey: db,
+      ip: resolveClientIp(req)
+    });
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('Error creating custom role:', err);
+    res.status(500).json({ error: 'Failed to create role.' });
+  }
+});
+
+app.put('/api/permissions/roles/:roleKey', authenticateToken, async (req, res) => {
+  try {
+    const out = await upsertRolePermissions({
+      dbAdapter: sqliteDbAdapter,
+      actor: req.user,
+      roleKeyParam: req.params.roleKey,
+      body: req.body || {},
+      isCreate: false,
+      cacheKey: db,
+      ip: resolveClientIp(req)
+    });
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('Error updating role permissions:', err);
+    res.status(500).json({ error: 'Failed to save role permissions.' });
+  }
+});
+
+app.post('/api/permissions/roles/:roleKey/reset', authenticateToken, async (req, res) => {
+  try {
+    const out = await resetRoleToDefault({
+      dbAdapter: sqliteDbAdapter,
+      actor: req.user,
+      roleKeyParam: req.params.roleKey,
+      cacheKey: db,
+      ip: resolveClientIp(req)
+    });
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('Error resetting role permissions:', err);
+    res.status(500).json({ error: 'Failed to reset role permissions.' });
+  }
+});
+
+app.delete('/api/permissions/roles/:roleKey', authenticateToken, async (req, res) => {
+  try {
+    const out = await deleteCustomRole({
+      dbAdapter: sqliteDbAdapter,
+      actor: req.user,
+      roleKeyParam: req.params.roleKey,
+      cacheKey: db,
+      ip: resolveClientIp(req)
+    });
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('Error deleting custom role:', err);
+    res.status(500).json({ error: 'Failed to delete role.' });
+  }
+});
+
+app.put('/api/employees/:id/role', authenticateToken, async (req, res) => {
+  try {
+    const out = await assignEmployeeRoleAndBranch({
+      dbAdapter: sqliteDbAdapter,
+      actor: req.user,
+      targetEmpId: req.params.id,
+      body: req.body || {},
+      cacheKey: db,
+      ip: resolveClientIp(req)
+    });
+    res.status(out.status).json(out.body);
+  } catch (err) {
+    console.error('Error assigning employee role:', err);
+    res.status(500).json({ error: 'Failed to assign employee role.' });
+  }
 });
 
 app.post('/api/auth/mfa/enroll', authenticateTokenAllowMfaPending, async (req, res) => {
