@@ -38,6 +38,8 @@ export function initQrMenuPage() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const root = document.getElementById('qrMenuRoot');
   if (!root) return;
+  document.documentElement.classList.add('qr-menu-html');
+  document.body.classList.add('qr-menu-body');
   if (root.dataset.qrBound === 'true') return;
   root.dataset.qrBound = 'true';
 

@@ -16,13 +16,22 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+html.qr-menu-html,
+html:has(body.qr-menu-body),
 body.qr-menu-body {
-  margin: 0;
-  padding: 0;
-  background: var(--qr-bg);
-  color: var(--qr-text);
+  margin: 0 !important;
+  padding: 0 !important;
+  background: var(--qr-bg) !important;
+  color: var(--qr-text) !important;
   font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  min-height: 100vh;
+  height: auto !important;
+  max-height: none !important;
+  min-height: 100vh !important;
+  min-height: 100dvh !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 
 .qr-app {
@@ -201,6 +210,7 @@ body.qr-menu-body {
   overflow-x: auto;
   padding-bottom: 6px;
   scrollbar-width: none;
+  touch-action: pan-x pan-y;
 }
 
 .qr-cat-strip::-webkit-scrollbar {

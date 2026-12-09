@@ -416,6 +416,22 @@ async function run() {
       await cdp.send('Page.navigate', { url: `${baseUrl}${t4.qrPath}` });
       await cdp.waitFor(() => document.querySelectorAll('.qr-dish-card').length >= 1 && document.body.textContent.includes('Table 4'));
 
+      // Verify full menu can actually scroll cleanly (mouseWheel + computed overflow)
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 200, y: 400, deltaX: 0, deltaY: 600 });
+      await delay(200);
+      const scrollStats = await cdp.eval(`(() => {
+        const csBody = getComputedStyle(document.body);
+        const csHtml = getComputedStyle(document.documentElement);
+        return {
+          bodyOverflowY: csBody.overflowY,
+          htmlOverflowY: csHtml.overflowY,
+          scrollY: window.scrollY
+        };
+      })()`);
+      assert.notStrictEqual(scrollStats.bodyOverflowY, 'hidden', 'body.qr-menu-body must allow vertical scroll');
+      assert.ok(scrollStats.scrollY > 100, `Expected mouseWheel scroll on /menu to scroll >100px, got ${scrollStats.scrollY}`);
+      await cdp.eval('window.scrollTo(0, 0)');
+
       // Add first item, open Cart sheet, fill Customer Name & Mobile, submit order
       await cdp.eval(`(() => { document.querySelector('[data-qr-add]').click(); })()`);
       await cdp.waitFor(() => Boolean(document.getElementById('btnOpenCartSheet')));
