@@ -2834,6 +2834,9 @@
                             <button type="button" class="saas-btn saas-btn-secondary" id="btnOpenReserveTableModal" style="padding:7px 14px; font-size:0.82rem; font-weight:700; display:inline-flex; align-items:center; gap:6px; border:1px solid #f59e0b; color:#d97706;">
                                 <i data-lucide="calendar-clock" style="width:15px; height:15px;"></i> Reserve Table
                             </button>
+                            <button type="button" class="saas-btn saas-btn-secondary" id="btnOpenTableQrModal" style="padding:7px 14px; font-size:0.82rem; font-weight:700; display:inline-flex; align-items:center; gap:6px; border:1px solid #0ea5e9; color:#0284c7;">
+                                <i data-lucide="qr-code" style="width:15px; height:15px;"></i> QR Menu Codes
+                            </button>
                             <button type="button" class="saas-btn saas-btn-primary" id="btnTablesGoToBilling" style="padding:7px 14px; font-size:0.82rem; font-weight:700; display:inline-flex; align-items:center; gap:6px;">
                                 <i data-lucide="plus-circle" style="width:15px; height:15px;"></i> New Order (Billing)
                             </button>
@@ -6896,6 +6899,36 @@
                     <button type="submit" class="saas-btn saas-btn-primary" id="btnSubmitReservation">Confirm Reservation</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <!-- TABLE QR MENU CODES MODAL -->
+    <div class="modal-overlay" id="modalTableQRCodes" style="z-index: 10012; display: none; align-items: center; justify-content: center;">
+        <div class="modal-content" style="max-width: 920px; width: 96%; max-height: 90vh; display:flex; flex-direction:column;">
+            <div class="modal-header">
+                <h3 style="display:flex; align-items:center; gap:8px; margin:0;">
+                    <i data-lucide="qr-code" style="width:18px; height:18px; color:#0284c7;"></i>
+                    Table QR Menu Codes (<span id="tableQrStoreLabel">ADIT CAMPUS</span>)
+                </h3>
+                <button type="button" class="modal-close" id="btnCloseTableQrModal" aria-label="Close table QR modal" style="background:none; border:none; cursor:pointer;">
+                    <i data-lucide="x"></i>
+                </button>
+            </div>
+            <div style="padding: 14px 20px 8px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; border-bottom:1px solid var(--border);">
+                <div style="font-size:0.82rem; color:var(--text-secondary);">
+                    Print and place each table's QR sticker. Guests scan to browse the menu, enter Name &amp; Mobile, and send orders directly to your Kitchen &amp; Table Bill.
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button type="button" class="saas-btn saas-btn-secondary" id="btnRotateAllTableQrs" style="font-size:0.8rem; font-weight:700; color:#dc2626; border-color:rgba(239,68,68,0.4);">
+                        <i data-lucide="refresh-cw" style="width:14px; height:14px;"></i> Rotate All QRs
+                    </button>
+                    <button type="button" class="saas-btn saas-btn-primary" id="btnPrintAllTableQrs" style="font-size:0.8rem; font-weight:700;">
+                        <i data-lucide="printer" style="width:14px; height:14px;"></i> Print All QR Cards
+                    </button>
+                </div>
+            </div>
+            <div id="tableQrModalStatus" style="display:none; margin:12px 20px 0; padding:10px 14px; border-radius:8px; font-size:0.82rem; font-weight:700;"></div>
+            <div id="tableQrCodesGrid" class="qr-codes-grid" style="padding: 18px 20px; overflow-y:auto;"></div>
         </div>
     </div>
 

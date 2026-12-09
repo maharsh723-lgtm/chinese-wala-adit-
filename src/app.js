@@ -1,4 +1,5 @@
 import { createIcons, icons } from "lucide";
+import QRCode from "qrcode";
 
 if (typeof window !== "undefined") {
     window.addEventListener('error', (e) => {
@@ -11342,6 +11343,12 @@ function initApp() {
             });
             socket.on('order_placed', (data) => {
                 window.dispatchEvent(new CustomEvent('bk_order_placed', { detail: data }));
+                if (data && data.source === 'qr') {
+                    showToast(`New QR Order (${data.tableName || 'Table'}): ${data.customerName || 'Guest'} • ₹${Number(data.grandTotal || 0).toFixed(0)}`, 'success');
+                    playReservationReminderBeep();
+                    syncStateFromServer(true);
+                    syncPosNotifications();
+                }
             });
             socket.on('table_update', () => {
                 syncStateFromServer(true);
@@ -12416,6 +12423,175 @@ function initApp() {
         }
     }
 
+    let _cwCachedQrTokens = [];
+
+    function setTableQrModalStatus(msg = '', isError = false) {
+        const el = document.getElementById("tableQrModalStatus");
+        if (!el) return;
+        if (!msg) {
+            el.style.display = "none";
+            el.textContent = "";
+            return;
+        }
+        el.style.display = "block";
+        el.style.background = isError ? "rgba(239,68,68,0.12)" : "rgba(14,165,233,0.12)";
+        el.style.border = isError ? "1px solid rgba(239,68,68,0.35)" : "1px solid rgba(14,165,233,0.35)";
+        el.style.color = isError ? "#dc2626" : "#0284c7";
+        el.textContent = msg;
+    }
+
+    async function renderTableQrGrid(tokens = [], focusTableName = null) {
+        const grid = document.getElementById("tableQrCodesGrid");
+        if (!grid) return;
+        if (!Array.isArray(tokens) || tokens.length === 0) {
+            grid.innerHTML = `<div style="grid-column:1 / -1; text-align:center; padding:28px; color:var(--text-tertiary);">No tables found for this branch.</div>`;
+            return;
+        }
+
+        const qrOrigin = API_BASE || window.location.origin;
+        const cardsHtml = await Promise.all(tokens.map(async (item) => {
+            const fullUrl = `${qrOrigin}${item.qrPath}`;
+            let dataUrl = "";
+            try {
+                dataUrl = await QRCode.toDataURL(fullUrl, { width: 220, margin: 2, errorCorrectionLevel: 'M' });
+            } catch {}
+            const isHighlighted = focusTableName && String(item.tableName).toLowerCase() === String(focusTableName).toLowerCase();
+            return `
+                <div class="qr-sticker-card ${isHighlighted ? 'highlighted' : ''}" data-qr-card-table="${escapeHTML(item.tableName)}">
+                    <div style="font-size:0.72rem; font-weight:800; letter-spacing:0.06em; text-transform:uppercase; color:#ea580c;">CHINESE WALA &bull; ${escapeHTML(item.store)}</div>
+                    <div style="font-size:1.18rem; font-weight:800; color:var(--text-primary);">${escapeHTML(item.tableName)}</div>
+                    ${dataUrl ? `<img src="${dataUrl}" alt="${escapeHTML(item.tableName)} QR" class="qr-sticker-img" />` : `<div style="padding:20px;">QR Error</div>`}
+                    <div style="font-size:0.8rem; font-weight:700; color:var(--text-secondary);">Scan to View Menu &amp; Order</div>
+                    <div class="qr-sticker-url">${escapeHTML(fullUrl)}</div>
+                    <div class="qr-sticker-actions">
+                        <button type="button" class="saas-btn saas-btn-secondary" style="padding:5px 9px; font-size:0.74rem; font-weight:700;" data-qr-action="copy-link" data-qr-url="${escapeHTML(fullUrl)}">Copy Link</button>
+                        <button type="button" class="saas-btn saas-btn-secondary" style="padding:5px 9px; font-size:0.74rem; font-weight:700;" data-qr-action="download-svg" data-qr-url="${escapeHTML(fullUrl)}" data-qr-table="${escapeHTML(item.tableName)}">Download SVG</button>
+                        <button type="button" class="saas-btn saas-btn-primary" style="padding:5px 9px; font-size:0.74rem; font-weight:700;" data-qr-action="print-single" data-qr-table="${escapeHTML(item.tableName)}">Print</button>
+                        <button type="button" class="saas-btn saas-btn-secondary" style="padding:5px 9px; font-size:0.74rem; font-weight:700; color:#dc2626;" data-qr-action="rotate-single" data-qr-table="${escapeHTML(item.tableName)}">Rotate QR</button>
+                    </div>
+                </div>
+            `;
+        }));
+
+        grid.innerHTML = cardsHtml.join('');
+        if (focusTableName) {
+            const targetCard = grid.querySelector(`[data-qr-card-table="${CSS.escape ? CSS.escape(focusTableName) : focusTableName}"]`);
+            if (targetCard && typeof targetCard.scrollIntoView === 'function') {
+                setTimeout(() => targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+            }
+        }
+    }
+
+    async function openTableQrCodesModal(focusTableName = null) {
+        const modal = document.getElementById("modalTableQRCodes");
+        if (!modal) return;
+        const storeName = getPOSStore();
+        const storeLabel = document.getElementById("tableQrStoreLabel");
+        if (storeLabel) storeLabel.textContent = storeName;
+        const grid = document.getElementById("tableQrCodesGrid");
+        if (grid) grid.innerHTML = `<div style="grid-column:1 / -1; text-align:center; padding:32px; color:var(--text-tertiary);">Generating scannable QR codes...</div>`;
+        setTableQrModalStatus('');
+        modal.style.display = "flex";
+        if (window.lucide) window.lucide.createIcons({ root: modal });
+
+        try {
+            const res = await fetch(`${API_BASE}/api/pos/tables/qr-tokens?store=${encodeURIComponent(storeName)}`);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error((data && data.error) || 'Failed to load table QR tokens.');
+            _cwCachedQrTokens = Array.isArray(data.tokens) ? data.tokens : [];
+            await renderTableQrGrid(_cwCachedQrTokens, focusTableName);
+        } catch (err) {
+            setTableQrModalStatus((err && err.message) || 'Could not load QR codes.', true);
+            if (grid) grid.innerHTML = '';
+        }
+    }
+
+    window.openTableQrCodesModal = openTableQrCodesModal;
+
+    function triggerQrSheetPrint(singleTableName = null) {
+        const cards = document.querySelectorAll('#tableQrCodesGrid .qr-sticker-card');
+        cards.forEach((c) => {
+            if (singleTableName && c.getAttribute('data-qr-card-table') !== singleTableName) {
+                c.classList.add('print-hidden');
+            } else {
+                c.classList.remove('print-hidden');
+            }
+        });
+        document.body.classList.add('print-qr-sheet');
+        const cleanup = () => {
+            document.body.classList.remove('print-qr-sheet');
+            cards.forEach((c) => c.classList.remove('print-hidden'));
+            window.removeEventListener('afterprint', cleanup);
+        };
+        window.addEventListener('afterprint', cleanup);
+        window.print();
+        setTimeout(cleanup, 1200);
+    }
+
+    async function handleDelegatedTableQrAction(e) {
+        const btn = e.target && e.target.closest ? e.target.closest("[data-qr-action]") : null;
+        if (!btn) return;
+        const action = btn.getAttribute("data-qr-action");
+        const tableName = btn.getAttribute("data-qr-table") || "";
+        const url = btn.getAttribute("data-qr-url") || "";
+        const storeName = getPOSStore();
+
+        if (action === "open-table-qr") {
+            openTableQrCodesModal(tableName || null);
+            return;
+        }
+        if (action === "copy-link" && url) {
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(url);
+                } else {
+                    window.prompt("Copy Table QR Menu link:", url);
+                }
+                showToast("Table QR link copied!", "success");
+            } catch {
+                window.prompt("Copy Table QR Menu link:", url);
+            }
+            return;
+        }
+        if (action === "download-svg" && url) {
+            try {
+                const svgStr = await QRCode.toString(url, { type: 'svg', width: 320, margin: 2 });
+                const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+                const dlUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = dlUrl;
+                a.download = `${storeName.replace(/\s+/g, '_')}_${(tableName || 'table').replace(/\s+/g, '_')}_QR.svg`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+            } catch (err) {
+                showToast("Failed to download QR SVG.", "error");
+            }
+            return;
+        }
+        if (action === "print-single") {
+            triggerQrSheetPrint(tableName || null);
+            return;
+        }
+        if (action === "rotate-single" && tableName) {
+            try {
+                setTableQrModalStatus(`Rotating QR token for ${tableName}...`);
+                const res = await fetch(`${API_BASE}/api/pos/tables/qr-rotate`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ store: storeName, tableName })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error((data && data.error) || 'Failed to rotate QR.');
+                await openTableQrCodesModal(tableName);
+                setTableQrModalStatus(`Generated a new QR code for ${tableName}. Previous stickers for this table are now disabled.`);
+            } catch (err) {
+                setTableQrModalStatus((err && err.message) || 'Rotate failed.', true);
+            }
+        }
+    }
+
     function bindGlobalPOSAndTableListeners() {
         const goToTablesBtn = document.getElementById("btnGoToTablesScreen");
         if (goToTablesBtn && !goToTablesBtn.dataset.listenerBound) {
@@ -12475,6 +12651,57 @@ function initApp() {
             if (el && !el.dataset.resvDelegatedBound) {
                 el.dataset.resvDelegatedBound = "true";
                 el.addEventListener("click", handleDelegatedReservationAction);
+            }
+        });
+
+        const openQrModalBtn = document.getElementById("btnOpenTableQrModal");
+        if (openQrModalBtn && !openQrModalBtn.dataset.listenerBound) {
+            openQrModalBtn.dataset.listenerBound = "true";
+            openQrModalBtn.addEventListener("click", () => openTableQrCodesModal(null));
+        }
+
+        const closeQrModalBtn = document.getElementById("btnCloseTableQrModal");
+        if (closeQrModalBtn && !closeQrModalBtn.dataset.listenerBound) {
+            closeQrModalBtn.dataset.listenerBound = "true";
+            closeQrModalBtn.addEventListener("click", () => {
+                const modal = document.getElementById("modalTableQRCodes");
+                if (modal) modal.style.display = "none";
+            });
+        }
+
+        const printAllQrsBtn = document.getElementById("btnPrintAllTableQrs");
+        if (printAllQrsBtn && !printAllQrsBtn.dataset.listenerBound) {
+            printAllQrsBtn.dataset.listenerBound = "true";
+            printAllQrsBtn.addEventListener("click", () => triggerQrSheetPrint(null));
+        }
+
+        const rotateAllQrsBtn = document.getElementById("btnRotateAllTableQrs");
+        if (rotateAllQrsBtn && !rotateAllQrsBtn.dataset.listenerBound) {
+            rotateAllQrsBtn.dataset.listenerBound = "true";
+            rotateAllQrsBtn.addEventListener("click", async () => {
+                const storeName = getPOSStore();
+                try {
+                    setTableQrModalStatus(`Rotating all table QRs for ${storeName}...`);
+                    const res = await fetch(`${API_BASE}/api/pos/tables/qr-rotate`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ store: storeName, all: true })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) throw new Error((data && data.error) || 'Failed to rotate table QRs.');
+                    await openTableQrCodesModal(null);
+                    setTableQrModalStatus(`All QR codes rotated for ${storeName}. Print and replace table stickers.`);
+                } catch (err) {
+                    setTableQrModalStatus((err && err.message) || 'Rotate failed.', true);
+                }
+            });
+        }
+
+        ["tablesOverviewGrid", "tableQrCodesGrid"].forEach(containerId => {
+            const el = document.getElementById(containerId);
+            if (el && !el.dataset.qrDelegatedBound) {
+                el.dataset.qrDelegatedBound = "true";
+                el.addEventListener("click", handleDelegatedTableQrAction);
             }
         });
 
@@ -14152,6 +14379,7 @@ function initApp() {
                                     : `<button type="button" class="saas-btn saas-btn-primary" style="flex:1; font-weight:700;" onclick="window.openBillingForTable('${tbl.name.replace(/'/g, "\\'")}')">Take Order</button>
                                        <button type="button" class="saas-btn saas-btn-secondary" style="font-weight:700;" onclick="window.releaseOccupiedTable('${tbl.name.replace(/'/g, "\\'")}')">Free Table</button>`
                                 }
+                                <button type="button" class="saas-btn saas-btn-secondary" style="padding:8px 10px; font-weight:700; border-color:#0ea5e9; color:#0284c7;" data-qr-action="open-table-qr" data-qr-table="${escapeHTML(tbl.name)}" title="Table QR Menu Code">QR</button>
                             </div>
                         </div>
                     `;
@@ -14172,6 +14400,7 @@ function initApp() {
                                     <i data-lucide="plus" style="width:14px; height:14px;"></i> Take Order
                                 </button>
                                 <button type="button" class="saas-btn saas-btn-secondary" style="font-weight: 700; border-color:#f59e0b; color:#d97706;" data-resv-action="open-modal" data-resv-table="${escapeHTML(tbl.name)}">Reserve</button>
+                                <button type="button" class="saas-btn saas-btn-secondary" style="padding:8px 10px; font-weight: 700; border-color:#0ea5e9; color:#0284c7;" data-qr-action="open-table-qr" data-qr-table="${escapeHTML(tbl.name)}" title="Table QR Menu Code">QR</button>
                             </div>
                         </div>
                     `;
@@ -14190,6 +14419,7 @@ function initApp() {
                             <div class="table-mgmt-actions" style="margin-top: 8px;">
                                 <button type="button" class="saas-btn saas-btn-primary" style="flex:1; font-weight:700;" onclick="window.openBillingForTable('${tbl.name.replace(/'/g, "\\'")}')">+ Add Order</button>
                                 <button type="button" class="saas-btn saas-btn-secondary" style="font-weight:700;" onclick="window.releaseOccupiedTable('${tbl.name.replace(/'/g, "\\'")}')">Free Table</button>
+                                <button type="button" class="saas-btn saas-btn-secondary" style="padding:8px 10px; font-weight:700; border-color:#0ea5e9; color:#0284c7;" data-qr-action="open-table-qr" data-qr-table="${escapeHTML(tbl.name)}" title="Table QR Menu Code">QR</button>
                             </div>
                         </div>
                     `;
@@ -14199,10 +14429,16 @@ function initApp() {
                 let allRawItems = [];
                 let runningTotal = 0;
                 const orderIds = [];
+                let hasQrOrder = false;
+                let latestGuestLabel = '';
 
                 ordersForTable.forEach(o => {
                     orderIds.push(o.id);
                     runningTotal += parseFloat(o.grandTotal || 0);
+                    if (o.source === 'qr') hasQrOrder = true;
+                    if (o.customerName && !/^walk-in/i.test(String(o.customerName))) {
+                        latestGuestLabel = o.customerPhone ? `${o.customerName} (${o.customerPhone})` : o.customerName;
+                    }
                     const tk = window.getOrderTokenKey ? window.getOrderTokenKey(o) : (o.tokenNumber ? String(o.tokenNumber).replace('#', '') : '');
                     if (tk && !tokens.includes(`#${tk}`)) tokens.push(`#${tk}`);
                     allRawItems = allRawItems.concat(o.items || []);
@@ -14214,7 +14450,7 @@ function initApp() {
                     const pAmt = (parseFloat(i.price || 0) * pQty).toFixed(2);
                     return `
                         <div class="table-mgmt-item-row">
-                            <span><strong>${i.productName || i.name || 'Item'}</strong> &times; ${pQty}</span>
+                            <span><strong>${escapeHTML(i.productName || i.name || 'Item')}</strong> &times; ${pQty}</span>
                             <span style="font-weight:700;">₹${pAmt}</span>
                         </div>
                     `;
@@ -14227,10 +14463,14 @@ function initApp() {
                     <div class="table-mgmt-card ${statusClass}">
                         <div class="table-mgmt-card-header">
                             <div>
-                                <div class="table-mgmt-title">${tbl.name}</div>
-                                <div style="font-size: 0.75rem; font-weight: 700; color: var(--orange-primary); margin-top: 2px;">
-                                    ${ordersForTable.length} Active Order${ordersForTable.length > 1 ? 's' : ''} &bull; Tokens: ${tokens.join(', ') || 'N/A'}
+                                <div class="table-mgmt-title" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                    <span>${escapeHTML(tbl.name)}</span>
+                                    ${hasQrOrder ? `<span style="background:#0ea5e9; color:#fff; padding:2px 7px; border-radius:999px; font-size:0.65rem; font-weight:800;">QR ORDER</span>` : ''}
                                 </div>
+                                <div style="font-size: 0.75rem; font-weight: 700; color: var(--orange-primary); margin-top: 2px;">
+                                    ${ordersForTable.length} Active Order${ordersForTable.length > 1 ? 's' : ''} &bull; Tokens: ${escapeHTML(tokens.join(', ') || 'N/A')}
+                                </div>
+                                ${latestGuestLabel ? `<div style="font-size: 0.73rem; font-weight: 700; color: var(--text-secondary); margin-top: 2px;">Guest: ${escapeHTML(latestGuestLabel)}</div>` : ''}
                             </div>
                             <span class="table-status-pill ${statusClass}">${statusText}</span>
                         </div>
@@ -14245,6 +14485,7 @@ function initApp() {
                             </button>
                             <button type="button" class="saas-btn saas-btn-secondary" style="padding:8px 10px; font-weight:700;" onclick="window.openBillingForTable('${escapedTable}')" title="Add more items to this table">+ Add</button>
                             <button type="button" class="saas-btn saas-btn-secondary" style="padding:8px 10px; font-weight:700;" onclick="window.viewActiveTableBill('${escapedTable}')" title="Preview bill">View</button>
+                            <button type="button" class="saas-btn saas-btn-secondary" style="padding:8px 9px; font-weight:700; border-color:#0ea5e9; color:#0284c7;" data-qr-action="open-table-qr" data-qr-table="${escapeHTML(tbl.name)}" title="Table QR Menu Code">QR</button>
                             <button type="button" class="saas-btn saas-btn-danger" style="padding:8px 10px; font-weight:700; background:#ef4444; color:#fff; border:none; border-radius:8px; cursor:pointer;" onclick="window.deletePOSOrder('${lastOrderId}', false, '${orderIds.join(',')}')" title="Void active table orders">Void</button>
                         </div>
                     </div>

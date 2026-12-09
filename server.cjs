@@ -66,6 +66,13 @@ const {
 } = require('./lib/security/containment.js');
 const { resolveContainedFilePath } = require('./lib/security/nodePathGuard.cjs');
 const {
+  ensureAndListQrTokens,
+  getPublicQrOrderStatus,
+  placePublicQrOrder,
+  resolvePublicQrMenu,
+  rotateTableQrToken
+} = require('./lib/qrService.js');
+const {
   adminResetEmployeePassword,
   appendSecurityAudit,
   authenticateHttpRequest,
@@ -327,11 +334,15 @@ app.use(async (req, res, next) => {
     if (p.startsWith('/api/')) {
       const bucketSpec = p.startsWith('/api/auth/')
         ? { name: 'ex_auth', max: 60 }
-        : (p.startsWith('/api/export/') || p.endsWith('/pdf'))
-            ? { name: 'ex_export', max: 40 }
-            : p.startsWith('/api/pos/customers')
-                ? { name: 'ex_customers', max: 80 }
-                : null;
+        : p === '/api/public/qr/orders'
+            ? { name: 'ex_qr_order', max: 60 }
+            : p.startsWith('/api/public/qr/')
+                ? { name: 'ex_qr_menu', max: 180 }
+                : (p.startsWith('/api/export/') || p.endsWith('/pdf'))
+                    ? { name: 'ex_export', max: 40 }
+                    : p.startsWith('/api/pos/customers')
+                        ? { name: 'ex_customers', max: 80 }
+                        : null;
       if (bucketSpec) {
         const rateCheck = await checkApiRateLimit({
           dbAdapter: sqliteDbAdapter,
@@ -423,6 +434,20 @@ app.use(express.static(path.join(__dirname, 'public'), {
   }
 }));
 
+// Customer QR Table Menu entry point
+app.get(['/menu', '/menu/'], (req, res) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  const distMenu = path.join(__dirname, 'dist', 'menu.html');
+  if (fs.existsSync(distMenu)) {
+    return res.sendFile(distMenu);
+  }
+  const rootMenu = path.join(__dirname, 'menu.html');
+  if (fs.existsSync(rootMenu)) {
+    return res.sendFile(rootMenu);
+  }
+  return res.status(404).send('Menu page not found');
+});
+
 // API: Get Environment Variables Config (Public, non-secret metadata only)
 app.get('/api/config', (req, res) => {
   res.json({
@@ -432,6 +457,80 @@ app.get('/api/config', (req, res) => {
     realtimeSocket: !isServerlessRuntime,
     authRequired: process.env.ENFORCE_LOGIN === 'true'
   });
+});
+
+// === PUBLIC TABLE QR MENU & SELF-ORDERING ROUTES (Strictly Token-Scoped, Server-Authoritative Pricing) ===
+async function runSqliteBatch(stmts = []) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const s of stmts) {
+      const stmt = db.prepare(s.sql);
+      const params = Array.isArray(s.params) ? s.params : [];
+      if (params.length > 0) stmt.run(...params);
+      else stmt.run();
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw err;
+  }
+}
+
+app.get('/api/public/qr/menu', async (req, res) => {
+  try {
+    const qrRes = await resolvePublicQrMenu({
+      dbAdapter: sqliteDbAdapter,
+      rawToken: (req.query && (req.query.t || req.query.token)) || ''
+    });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.status(qrRes.status).json(qrRes.body);
+  } catch (err) {
+    console.error('Public QR menu error:', err);
+    return res.status(500).json({ error: 'Failed to load table menu.' });
+  }
+});
+
+app.post('/api/public/qr/orders', async (req, res) => {
+  try {
+    const qrOrderRes = await placePublicQrOrder({
+      dbAdapter: sqliteDbAdapter,
+      batchFn: runSqliteBatch,
+      headers: req.headers,
+      body: req.body || {},
+      clientIp: resolveClientIp(req)
+    });
+    if (qrOrderRes.status === 201 && qrOrderRes.eventMeta) {
+      const io = req.app.get('io');
+      if (io) {
+        const { store, tableName, orderId, kotNumber, tokenNumber, customerName, grandTotal } = qrOrderRes.eventMeta;
+        const payload = { id: orderId, tableName, store, source: 'qr', kotNumber, tokenNumber, customerName, grandTotal };
+        io.emit('order_placed', payload);
+        io.emit('table_update', { store, tableName });
+        io.emit('live_sales_update', { store });
+      }
+    }
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.status(qrOrderRes.status).json(qrOrderRes.body);
+  } catch (err) {
+    console.error('Public QR order error:', err);
+    return res.status(500).json({ error: 'Failed to place QR order.' });
+  }
+});
+
+app.get('/api/public/qr/orders/:id', async (req, res) => {
+  try {
+    const qrStatusRes = await getPublicQrOrderStatus({
+      dbAdapter: sqliteDbAdapter,
+      rawToken: (req.query && (req.query.t || req.query.token)) || '',
+      orderId: req.params.id,
+      orderViewToken: (req.query && req.query.ot) || req.headers['x-qr-order-token'] || ''
+    });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    return res.status(qrStatusRes.status).json(qrStatusRes.body);
+  } catch (err) {
+    console.error('Public QR order status error:', err);
+    return res.status(500).json({ error: 'Failed to fetch order status.' });
+  }
 });
 
 const LOCAL_STATE_VERSION_SQL = `
@@ -6310,6 +6409,41 @@ app.delete('/api/pos/tables/reservations/:id', authenticateToken, async (req, re
   } catch (err) {
     console.error('Error deleting reservation:', err);
     res.status(500).json({ error: 'Failed to delete table reservation.' });
+  }
+});
+
+app.get('/api/pos/tables/qr-tokens', authenticateToken, async (req, res) => {
+  try {
+    const requestedStore = (req.query && req.query.store) || req.headers['x-store-name'] || null;
+    const auth = requirePerm(req, res, PERMISSIONS.TABLE_READ, requestedStore);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? (requestedStore && requestedStore !== 'All' ? requestedStore : 'ADIT CAMPUS') : auth.store;
+    const tokens = await ensureAndListQrTokens({ dbAdapter: sqliteDbAdapter, store: targetStore });
+    res.json({ store: targetStore, tokens });
+  } catch (err) {
+    console.error('Error listing table QR tokens:', err);
+    res.status(500).json({ error: 'Failed to load table QR tokens.' });
+  }
+});
+
+app.post('/api/pos/tables/qr-rotate', authenticateToken, async (req, res) => {
+  try {
+    const requestedStore = (req.body && req.body.store) || req.headers['x-store-name'] || null;
+    const auth = requirePerm(req, res, PERMISSIONS.TABLE_MANAGE, requestedStore);
+    if (!auth) return;
+    const targetStore = auth.store === 'All' ? (requestedStore && requestedStore !== 'All' ? requestedStore : 'ADIT CAMPUS') : auth.store;
+    const rotRes = await rotateTableQrToken({
+      dbAdapter: sqliteDbAdapter,
+      store: targetStore,
+      tableName: req.body && req.body.tableName,
+      all: Boolean(req.body && req.body.all),
+      actor: req.user,
+      ip: resolveClientIp(req)
+    });
+    res.status(rotRes.status).json(rotRes.body);
+  } catch (err) {
+    console.error('Error rotating table QR token:', err);
+    res.status(500).json({ error: 'Failed to rotate table QR token.' });
   }
 });
 

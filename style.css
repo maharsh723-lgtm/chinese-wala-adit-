@@ -8559,4 +8559,101 @@ body:not(.dark-theme) #screen-guest-intelligence select[style*="color: #fff" i] 
     opacity: 1;
 }
 
+/* === TABLE QR MENU STICKER MODAL & PRINT LAYOUT === */
+.qr-codes-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 16px;
+}
+
+.qr-sticker-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 8px;
+}
+
+.qr-sticker-card.highlighted {
+    border: 2px solid #0ea5e9;
+    box-shadow: 0 0 0 4px rgba(14, 165, 233, 0.14);
+}
+
+.qr-sticker-img {
+    width: 170px;
+    height: 170px;
+    background: #ffffff;
+    padding: 8px;
+    border-radius: 10px;
+    border: 1px solid #e2e8f0;
+    display: block;
+}
+
+.qr-sticker-url {
+    font-size: 0.7rem;
+    color: var(--text-tertiary);
+    word-break: break-all;
+    max-width: 100%;
+    background: var(--bg-app);
+    padding: 4px 8px;
+    border-radius: 6px;
+}
+
+.qr-sticker-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: center;
+    width: 100%;
+    margin-top: 4px;
+}
+
+@media print {
+    body.print-qr-sheet * {
+        visibility: hidden;
+    }
+    body.print-qr-sheet #modalTableQRCodes,
+    body.print-qr-sheet #modalTableQRCodes #tableQrCodesGrid,
+    body.print-qr-sheet #modalTableQRCodes #tableQrCodesGrid * {
+        visibility: visible !important;
+    }
+    body.print-qr-sheet #modalTableQRCodes {
+        position: static !important;
+        display: block !important;
+        background: #ffffff !important;
+        width: 100% !important;
+        max-height: none !important;
+    }
+    body.print-qr-sheet #modalTableQRCodes .modal-content {
+        max-width: 100% !important;
+        max-height: none !important;
+        box-shadow: none !important;
+        border: none !important;
+    }
+    body.print-qr-sheet #modalTableQRCodes .qr-codes-grid {
+        overflow: visible !important;
+        grid-template-columns: repeat(2, 1fr) !important;
+        gap: 18px !important;
+    }
+    body.print-qr-sheet .qr-sticker-card {
+        page-break-inside: avoid;
+        break-inside: avoid;
+        border: 2px solid #0f172a !important;
+        background: #ffffff !important;
+        color: #0f172a !important;
+    }
+    body.print-qr-sheet .qr-sticker-card.print-hidden {
+        display: none !important;
+    }
+    body.print-qr-sheet .qr-sticker-actions,
+    body.print-qr-sheet .qr-sticker-url {
+        display: none !important;
+    }
+}
+
+
 

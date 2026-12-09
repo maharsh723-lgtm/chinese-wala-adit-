@@ -1971,12 +1971,29 @@ if (videoCount === 0) {
 
 // Old menu migration disabled - replaced with Chinese Wala ADIT Campus menu
 
-// Additive security schema initialization (preserves all existing employee & business rows)
+// Additive security & QR schema initialization (preserves all existing employee & business rows)
 try {
   const fs = require('fs');
-  const secMigPath = path.join(__dirname, 'd1', 'migrations', '0001_security_foundation.sql');
-  if (fs.existsSync(secMigPath)) {
-    db.exec(fs.readFileSync(secMigPath, 'utf8'));
+  const migFiles = [
+    '0001_security_foundation.sql',
+    '0002_phase5_hardening.sql',
+    '0003_table_reservations.sql',
+    '0004_qr_menu_ordering.sql'
+  ];
+  for (const migName of migFiles) {
+    const migPath = path.join(__dirname, 'd1', 'migrations', migName);
+    if (!fs.existsSync(migPath)) continue;
+    const rawSql = fs.readFileSync(migPath, 'utf8');
+    const stmts = rawSql.split(';').map(s => s.trim()).filter(Boolean);
+    for (const stmt of stmts) {
+      try {
+        db.exec(stmt + ';');
+      } catch (stmtErr) {
+        if (!/duplicate column name/i.test(stmtErr && stmtErr.message ? stmtErr.message : '')) {
+          throw stmtErr;
+        }
+      }
+    }
   }
   try {
     db.exec('ALTER TABLE employees ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0');
