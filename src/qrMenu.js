@@ -3,6 +3,22 @@
  * Used identically by Vite/Express (/menu -> menu.html) and Next.js/Cloudflare (/menu -> app/menu/page.js).
  */
 
+const CATEGORY_DISPLAY_ORDER = [
+  'Chinese Starters',
+  'Noodles',
+  'Rice',
+  'Momos',
+  'French Fries',
+  'Burger',
+  'Pizza',
+  'Sandwich',
+  'Garlic Bread',
+  'Gujarati Thali',
+  'Breakfast',
+  'Chai Coffee',
+  'Cold Drinks'
+];
+
 function escapeHtml(val) {
   return String(val == null ? '' : val)
     .replace(/&/g, '&amp;')
@@ -34,6 +50,23 @@ function generateIdempotencyKey() {
   return `qrik-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function slugifyCat(name) {
+  return String(name || 'general')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function orderCategoriesForDineIn(cats = []) {
+  const rankMap = new Map(CATEGORY_DISPLAY_ORDER.map((c, idx) => [c.toLowerCase(), idx]));
+  return [...cats].sort((a, b) => {
+    const rA = rankMap.has(a.toLowerCase()) ? rankMap.get(a.toLowerCase()) : 999;
+    const rB = rankMap.has(b.toLowerCase()) ? rankMap.get(b.toLowerCase()) : 999;
+    if (rA !== rB) return rA - rB;
+    return a.localeCompare(b);
+  });
+}
+
 export function initQrMenuPage() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const root = document.getElementById('qrMenuRoot');
@@ -54,11 +87,15 @@ export function initQrMenuPage() {
     loading: true,
     error: '',
     menu: null,
+    orderedCats: [],
+    categoryCounts: new Map(),
     search: '',
     vegOnly: false,
+    popularOnly: false,
     category: 'All',
     cart: [], // [{ cartKey, productId, productName, unitPrice, quantity, modifiers, instructions, image }]
     customizeProduct: null,
+    catIndexOpen: false,
     cartOpen: false,
     trackerOpen: false,
     submitting: false,
@@ -68,6 +105,8 @@ export function initQrMenuPage() {
     orderNotes: '',
     pendingIdemKey: null,
     trackedOrders: [], // [{ id, orderViewToken, summary }]
+    toastMsg: '',
+    toastTimer: null,
     pollTimer: null
   };
 
@@ -88,6 +127,16 @@ export function initQrMenuPage() {
     }
   } catch {}
 
+  function showToast(msg) {
+    state.toastMsg = String(msg || '');
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    renderToast();
+    state.toastTimer = setTimeout(() => {
+      state.toastMsg = '';
+      renderToast();
+    }, 2200);
+  }
+
   function persistTrackedOrders() {
     try {
       if (ordersStorageKey) {
@@ -107,13 +156,13 @@ export function initQrMenuPage() {
 
   function findSimpleCartIdx(productId) {
     return state.cart.findIndex(
-      (c) => c.productId === productId && (!c.modifiers || c.modifiers.length === 0) && !c.instructions
+      (c) => String(c.productId) === String(productId) && (!c.modifiers || c.modifiers.length === 0) && !c.instructions
     );
   }
 
   function getProductTotalQty(productId) {
     return state.cart
-      .filter((c) => c.productId === productId)
+      .filter((c) => String(c.productId) === String(productId))
       .reduce((acc, c) => acc + c.quantity, 0);
   }
 
@@ -128,6 +177,35 @@ export function initQrMenuPage() {
       count,
       subtotal: Math.round(subtotal * 100) / 100
     };
+  }
+
+  function buildProductCtaHtml(productId, compact = false) {
+    const qty = getProductTotalQty(productId);
+    const idAttr = escapeHtml(productId);
+    if (qty > 0) {
+      return `
+        <div class="qr-qty-box">
+          <button type="button" class="qr-qty-btn" data-qr-dec="${idAttr}" aria-label="Decrease quantity">&minus;</button>
+          <span class="qr-qty-val">${qty}</span>
+          <button type="button" class="qr-qty-btn" data-qr-inc="${idAttr}" aria-label="Increase quantity">+</button>
+        </div>
+      `;
+    }
+    return `<button type="button" class="qr-add-btn ${compact ? 'qr-add-btn-sm' : ''}" data-qr-add="${idAttr}">ADD +</button>`;
+  }
+
+  // Updates ONLY affected product CTA controls + floating cart dock in-place (zero scroll jump or image flicker)
+  function syncProductAndDockUi(productId) {
+    if (productId !== undefined && productId !== null) {
+      const targetId = String(productId);
+      root.querySelectorAll('[data-dish-cta]').forEach((slot) => {
+        if (slot.getAttribute('data-dish-cta') === targetId) {
+          const compact = slot.getAttribute('data-cta-compact') === '1';
+          slot.innerHTML = buildProductCtaHtml(targetId, compact);
+        }
+      });
+    }
+    renderDock();
   }
 
   function addSimpleItem(productId) {
@@ -148,18 +226,19 @@ export function initQrMenuPage() {
         instructions: '',
         image: safeImageUrl(prod.image)
       });
+      showToast(`Added ${prod.name}`);
     }
     state.pendingIdemKey = null;
-    render();
+    syncProductAndDockUi(prod.id);
   }
 
   function decrementProduct(productId) {
     for (let i = state.cart.length - 1; i >= 0; i--) {
-      if (state.cart[i].productId === productId) {
+      if (String(state.cart[i].productId) === String(productId)) {
         if (state.cart[i].quantity > 1) state.cart[i].quantity -= 1;
         else state.cart.splice(i, 1);
         state.pendingIdemKey = null;
-        render();
+        syncProductAndDockUi(productId);
         return;
       }
     }
@@ -185,7 +264,8 @@ export function initQrMenuPage() {
     );
     if (changed) {
       persistTrackedOrders();
-      if (state.trackerOpen) render();
+      renderHero();
+      if (state.trackerOpen) renderModals();
     }
   }
 
@@ -203,19 +283,19 @@ export function initQrMenuPage() {
     const digitsPhone = String(state.guestPhone || '').replace(/\D/g, '');
     if (cleanName.length < 2) {
       state.submitError = 'Please enter your name (at least 2 characters).';
-      render();
+      renderModals();
       return;
     }
     if (digitsPhone.length < 10) {
       state.submitError = 'Please enter a valid 10-digit mobile number.';
-      render();
+      renderModals();
       return;
     }
 
     state.submitting = true;
     state.submitError = '';
     if (!state.pendingIdemKey) state.pendingIdemKey = generateIdempotencyKey();
-    render();
+    renderModals();
 
     try {
       const payload = {
@@ -252,172 +332,416 @@ export function initQrMenuPage() {
       });
       persistTrackedOrders();
 
+      const placedItems = state.cart.map((c) => c.productId);
       state.cart = [];
       state.orderNotes = '';
       state.pendingIdemKey = null;
       state.cartOpen = false;
       state.trackerOpen = true;
+
+      for (const pid of placedItems) syncProductAndDockUi(pid);
+      renderHero();
+      showToast(`${data.order.kotNumber || 'Order'} sent to kitchen!`);
     } catch (err) {
       state.submitError = (err && err.message) || 'Could not submit order.';
     } finally {
       state.submitting = false;
-      render();
+      renderModals();
     }
   }
 
-  function render() {
-    if (state.loading) {
-      root.innerHTML = `
-        <div class="qr-state-card">
-          <img src="/chinese_wala_logo.svg" alt="Chinese Wala" style="width: 110px; margin-bottom: 14px;" />
-          <div style="font-size: 1.05rem; font-weight: 800;">Loading your table menu...</div>
-          <div style="font-size: 0.85rem; color: var(--qr-muted); margin-top: 6px;">Fetching fresh dishes and prices</div>
-        </div>
-      `;
-      return;
-    }
+  function ensureShellMounted() {
+    if (document.getElementById('qrHeroSlot')) return;
+    root.innerHTML = `
+      <div id="qrHeroSlot"></div>
+      <div id="qrControlsSlot"></div>
+      <div id="qrMenuFeedSlot"></div>
+      <div id="qrDockSlot"></div>
+      <div id="qrModalsSlot"></div>
+      <div id="qrToastSlot"></div>
+    `;
+  }
 
-    if (state.error || !state.menu) {
-      root.innerHTML = `
-        <div class="qr-state-card">
-          <img src="/chinese_wala_logo.svg" alt="Chinese Wala" style="width: 110px; margin-bottom: 14px;" />
-          <div style="font-size: 1.1rem; font-weight: 800; color: #b91c1c;">QR Code Not Valid</div>
-          <p style="font-size: 0.9rem; color: var(--qr-muted); margin: 8px 0 0;">
-            ${escapeHtml(state.error || 'Please scan the QR sticker placed on your dining table.')}
-          </p>
-        </div>
-      `;
-      return;
-    }
-
+  function renderHero() {
+    const slot = document.getElementById('qrHeroSlot');
     const menu = state.menu;
+    if (!slot || !menu) return;
+    const trackedCount = state.trackedOrders.length;
+    slot.innerHTML = `
+      <header class="qr-hero">
+        <div class="qr-hero-top">
+          <div class="qr-brand">
+            <div class="qr-brand-logo-wrap">
+              <img src="/chinese_wala_logo.svg" alt="Chinese Wala" />
+            </div>
+            <div>
+              <div class="qr-brand-title">${escapeHtml(menu.restaurantName || 'Chinese Wala')}</div>
+              <div class="qr-brand-sub">
+                <span>${escapeHtml(menu.store)}</span>
+                <span class="qr-pureveg-tag"><span class="qr-veg-dot"></span> Pure Veg Kitchen</span>
+              </div>
+            </div>
+          </div>
+          <div class="qr-header-actions">
+            <span class="qr-table-pill"><span class="qr-table-dot"></span>${escapeHtml(menu.tableName)}</span>
+            ${trackedCount > 0 ? `<button type="button" class="qr-track-btn" id="btnOpenOrderTracker">Orders (${trackedCount})</button>` : ''}
+          </div>
+        </div>
+        <div class="qr-postbill-note">
+          <span>Ordering directly to <strong>${escapeHtml(menu.tableName)}</strong></span>
+          <span class="qr-postbill-badge">Order Now &bull; Pay Final Bill Later</span>
+        </div>
+      </header>
+    `;
+  }
+
+  function renderCategoryPills() {
+    const strip = document.getElementById('qrCatStrip');
+    const menu = state.menu;
+    if (!strip || !menu) return;
+    const totalCount = (menu.products || []).length;
+    const pills = [
+      `<button type="button" class="qr-cat-pill ${state.category === 'All' && !state.popularOnly ? 'active' : ''}" data-qr-cat="All">All <span class="qr-cat-count">${totalCount}</span></button>`,
+      `<button type="button" class="qr-cat-pill ${state.popularOnly ? 'active' : ''}" id="btnQrPopularFilter">&#9733; Bestsellers</button>`
+    ];
+    for (const c of state.orderedCats) {
+      const cnt = state.categoryCounts.get(c) || 0;
+      if (cnt === 0) continue;
+      pills.push(`
+        <button type="button" class="qr-cat-pill ${state.category === c && !state.popularOnly ? 'active' : ''}" data-qr-cat="${escapeHtml(c)}">
+          ${escapeHtml(c)} <span class="qr-cat-count">${cnt}</span>
+        </button>
+      `);
+    }
+    strip.innerHTML = pills.join('');
+  }
+
+  function mountControlsOnce() {
+    const slot = document.getElementById('qrControlsSlot');
+    if (!slot || document.getElementById('qrSearchInput')) return;
+    slot.innerHTML = `
+      <section class="qr-controls-sticky">
+        <div class="qr-search-row">
+          <div class="qr-search-wrap">
+            <span class="qr-search-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            </span>
+            <input type="search" id="qrSearchInput" class="qr-search-input" placeholder="Search dishes, noodles, momos..." value="${escapeHtml(state.search)}" autocomplete="off" />
+            <button type="button" id="btnQrClearSearch" class="qr-search-clear" style="display:none;" aria-label="Clear search">&times;</button>
+          </div>
+          <button type="button" id="btnQrVegToggle" class="qr-veg-toggle ${state.vegOnly ? 'active' : ''}">
+            <span class="qr-veg-dot"></span> Veg
+          </button>
+        </div>
+        <div class="qr-cat-strip" id="qrCatStrip"></div>
+      </section>
+    `;
+
+    const searchInput = document.getElementById('qrSearchInput');
+    const clearBtn = document.getElementById('btnQrClearSearch');
+    if (searchInput) {
+      searchInput.addEventListener('input', (e) => {
+        state.search = e.target.value;
+        if (clearBtn) clearBtn.style.display = state.search.trim() ? 'inline-flex' : 'none';
+        renderMenuFeed();
+      });
+    }
+    renderCategoryPills();
+  }
+
+  function renderDishCard(p, hasModifiers) {
+    const isBest = Boolean(p.isPopular || p.isFavorite);
+    return `
+      <article class="qr-dish-card">
+        <div class="qr-dish-info">
+          <div class="qr-dish-badges">
+            <span class="qr-veg-dot ${p.isVeg ? '' : 'nonveg'}" title="${p.isVeg ? 'Veg' : 'Non-Veg'}"></span>
+            ${isBest ? '<span class="qr-bestseller-tag">&#9733; Bestseller</span>' : ''}
+          </div>
+          <div class="qr-dish-name">${escapeHtml(p.name)}</div>
+          <div class="qr-dish-cat">${escapeHtml(p.category || 'Special')}</div>
+          <div class="qr-dish-price-row">
+            <span class="qr-dish-price">&#8377;${Number(p.price || 0).toFixed(0)}</span>
+            ${hasModifiers ? `<button type="button" class="qr-customize-link" data-qr-customize="${escapeHtml(p.id)}">+ Add-ons &amp; spice</button>` : ''}
+          </div>
+        </div>
+        <div class="qr-dish-media">
+          <img src="${escapeHtml(safeImageUrl(p.image))}" alt="${escapeHtml(p.name)}" class="qr-dish-img" loading="lazy" />
+          <div class="qr-dish-cta-float" data-dish-cta="${escapeHtml(p.id)}">
+            ${buildProductCtaHtml(p.id, false)}
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderMenuFeed() {
+    const slot = document.getElementById('qrMenuFeedSlot');
+    const menu = state.menu;
+    if (!slot || !menu) return;
+
     const searchQ = state.search.trim().toLowerCase();
-    const filteredProducts = (menu.products || []).filter((p) => {
-      if (state.category !== 'All' && p.category !== state.category) return false;
+    const hasModifiers = Array.isArray(menu.modifiers) && menu.modifiers.length > 0;
+    const allProducts = menu.products || [];
+
+    const filtered = allProducts.filter((p) => {
+      if (state.popularOnly && !p.isPopular && !p.isFavorite) return false;
+      if (!state.popularOnly && state.category !== 'All' && p.category !== state.category) return false;
       if (state.vegOnly && !p.isVeg) return false;
       if (searchQ && !`${p.name} ${p.category}`.toLowerCase().includes(searchQ)) return false;
       return true;
     });
 
-    const { count: cartCount, subtotal: cartTotal } = getCartTotals();
-    const trackedCount = state.trackedOrders.length;
+    if (filtered.length === 0) {
+      slot.innerHTML = `
+        <div class="qr-state-card" style="margin: 26px 16px;">
+          <div style="font-size:1rem; font-weight:800;">No dishes match your filter</div>
+          <p style="font-size:0.84rem; color:var(--qr-muted); margin:6px 0 14px;">Try another keyword or clear active category filters.</p>
+          <button type="button" class="qr-add-btn" id="btnQrResetFilters">Show Full Menu</button>
+        </div>
+      `;
+      return;
+    }
 
-    const catsHtml = (menu.categories || ['All']).map((c) => `
-      <button type="button" class="qr-cat-pill ${state.category === c ? 'active' : ''}" data-qr-cat="${escapeHtml(c)}">
-        ${escapeHtml(c)}
-      </button>
-    `).join('');
+    const showPopularShelf = state.category === 'All' && !state.popularOnly && !searchQ;
+    const catRankMap = new Map(CATEGORY_DISPLAY_ORDER.map((c, idx) => [c.toLowerCase(), idx]));
+    const popularItems = showPopularShelf
+      ? allProducts
+          .filter((p) => (p.isPopular || p.isFavorite) && (!state.vegOnly || p.isVeg))
+          .sort((a, b) => {
+            const rA = catRankMap.has(String(a.category || '').toLowerCase()) ? catRankMap.get(String(a.category || '').toLowerCase()) : 999;
+            const rB = catRankMap.has(String(b.category || '').toLowerCase()) ? catRankMap.get(String(b.category || '').toLowerCase()) : 999;
+            if (rA !== rB) return rA - rB;
+            return String(a.name || '').localeCompare(String(b.name || ''));
+          })
+          .slice(0, 12)
+      : [];
 
-    const dishesHtml = filteredProducts.length === 0
-      ? `<div class="qr-state-card" style="grid-column: 1 / -1; margin: 16px 0;">No menu items match your filter.</div>`
-      : filteredProducts.map((p) => {
-          const qty = getProductTotalQty(p.id);
-          const hasModifiers = Array.isArray(menu.modifiers) && menu.modifiers.length > 0;
-          return `
-            <div class="qr-dish-card">
-              <img src="${escapeHtml(safeImageUrl(p.image))}" alt="${escapeHtml(p.name)}" class="qr-dish-img" loading="lazy" />
-              <div class="qr-dish-info">
-                <div class="qr-dish-title-row">
-                  <span class="qr-veg-dot ${p.isVeg ? '' : 'nonveg'}" title="${p.isVeg ? 'Veg' : 'Non-Veg'}"></span>
-                  <div class="qr-dish-name">${escapeHtml(p.name)}</div>
+    const popHtml = popularItems.length > 0 ? `
+      <section class="qr-pop-section" aria-label="Customer Favorites">
+        <div class="qr-section-title-row">
+          <div class="qr-section-heading">&#9733; Customer Favorites</div>
+          <div class="qr-section-sub">Most loved on ${escapeHtml(menu.store)}</div>
+        </div>
+        <div class="qr-pop-rail">
+          ${popularItems.map((p) => `
+            <div class="qr-pop-card">
+              <div class="qr-pop-img-wrap">
+                <img src="${escapeHtml(safeImageUrl(p.image))}" alt="${escapeHtml(p.name)}" class="qr-pop-img" loading="lazy" />
+                <span class="qr-pop-badge">&#9733; Popular</span>
+              </div>
+              <div class="qr-pop-body">
+                <div class="qr-pop-title">
+                  <span class="qr-veg-dot ${p.isVeg ? '' : 'nonveg'}"></span>
+                  <span>${escapeHtml(p.name)}</span>
                 </div>
-                <div class="qr-dish-cat">${escapeHtml(p.category || 'Special')}</div>
-                <div class="qr-dish-bottom">
-                  <div class="qr-dish-price">₹${Number(p.price || 0).toFixed(0)}</div>
-                  <div style="display:flex; gap:6px; align-items:center;">
-                    ${hasModifiers ? `<button type="button" class="qr-add-btn" style="background:#f5f5f4; border-color:#d6d3d1; color:#44403c; padding:6px 9px;" data-qr-customize="${escapeHtml(p.id)}">+ Add-ons</button>` : ''}
-                    ${qty > 0
-                      ? `<div class="qr-qty-box">
-                           <button type="button" class="qr-qty-btn" data-qr-dec="${escapeHtml(p.id)}">−</button>
-                           <span class="qr-qty-val">${qty}</span>
-                           <button type="button" class="qr-qty-btn" data-qr-inc="${escapeHtml(p.id)}">+</button>
-                         </div>`
-                      : `<button type="button" class="qr-add-btn" data-qr-add="${escapeHtml(p.id)}">+ Add</button>`
-                    }
+                <div class="qr-pop-footer">
+                  <span class="qr-dish-price">&#8377;${Number(p.price || 0).toFixed(0)}</span>
+                  <div data-dish-cta="${escapeHtml(p.id)}" data-cta-compact="1">
+                    ${buildProductCtaHtml(p.id, true)}
                   </div>
                 </div>
               </div>
             </div>
-          `;
-        }).join('');
+          `).join('')}
+        </div>
+      </section>
+    ` : '';
+
+    // Group items by clean category order when showing All & no single category lock
+    let sectionsHtml = '';
+    if (state.category === 'All' && !state.popularOnly && !searchQ) {
+      const byCat = new Map();
+      for (const p of filtered) {
+        const c = String(p.category || 'Special').trim();
+        if (!byCat.has(c)) byCat.set(c, []);
+        byCat.get(c).push(p);
+      }
+      const orderedSectionCats = orderCategoriesForDineIn(Array.from(byCat.keys()));
+      sectionsHtml = orderedSectionCats.map((cat) => {
+        const items = byCat.get(cat) || [];
+        return `
+          <section class="qr-cat-section" id="qr-sec-${escapeHtml(slugifyCat(cat))}">
+            <div class="qr-cat-header">
+              <div class="qr-cat-header-title">
+                <span>${escapeHtml(cat)}</span>
+                <span class="qr-cat-pill-count">${items.length}</span>
+              </div>
+            </div>
+            <div class="qr-menu-list">
+              ${items.map((p) => renderDishCard(p, hasModifiers)).join('')}
+            </div>
+          </section>
+        `;
+      }).join('');
+    } else {
+      const headingLabel = state.popularOnly
+        ? 'Chef Bestsellers'
+        : searchQ
+          ? `Search results for "${state.search.trim()}"`
+          : state.category;
+      sectionsHtml = `
+        <section class="qr-cat-section">
+          <div class="qr-cat-header">
+            <div class="qr-cat-header-title">
+              <span>${escapeHtml(headingLabel)}</span>
+              <span class="qr-cat-pill-count">${filtered.length}</span>
+            </div>
+          </div>
+          <div class="qr-menu-list">
+            ${filtered.map((p) => renderDishCard(p, hasModifiers)).join('')}
+          </div>
+        </section>
+      `;
+    }
+
+    slot.innerHTML = `${popHtml}<main class="qr-menu-feed">${sectionsHtml}</main>`;
+  }
+
+  function renderDock() {
+    const slot = document.getElementById('qrDockSlot');
+    if (!slot || !state.menu) return;
+    const { count: cartCount, subtotal: cartTotal } = getCartTotals();
+    const showIndexFab = state.orderedCats.length > 2;
+
+    slot.innerHTML = `
+      <div class="qr-dock">
+        <div class="qr-dock-inner">
+          ${showIndexFab ? `
+            <button type="button" class="qr-menu-fab" id="btnOpenCatIndex">
+              <span>&#9776;</span> Browse Menu (${state.orderedCats.length})
+            </button>
+          ` : ''}
+          ${cartCount > 0 ? `
+            <button type="button" class="qr-bottom-btn" id="btnOpenCartSheet">
+              <div class="qr-cart-bar-left">
+                <div class="qr-cart-bar-main">${cartCount} Item${cartCount > 1 ? 's' : ''} &bull; &#8377;${cartTotal.toFixed(0)}</div>
+                <div class="qr-cart-bar-sub">Pay later on Final Bill (${escapeHtml(state.menu.tableName)})</div>
+              </div>
+              <span class="qr-cart-bar-cta">View Order &rarr;</span>
+            </button>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function updateCustomizeTotalPreview() {
+    const prod = state.customizeProduct;
+    if (!prod) return;
+    let extra = 0;
+    root.querySelectorAll('.qr-mod-checkbox:checked').forEach((cb) => {
+      extra += Number(cb.getAttribute('data-mod-price') || 0);
+    });
+    const total = (Number(prod.price) || 0) + extra;
+    const btn = document.getElementById('btnQrAddCustomized');
+    if (btn) btn.textContent = `Add Item to Order • ₹${total.toFixed(0)}`;
+  }
+
+  function renderModals() {
+    const slot = document.getElementById('qrModalsSlot');
+    const menu = state.menu;
+    if (!slot || !menu) return;
 
     const modProd = state.customizeProduct;
     const modSheetHtml = modProd ? `
       <div class="qr-sheet-backdrop open" id="qrCustomizeBackdrop">
         <div class="qr-sheet">
+          <div class="qr-sheet-handle"></div>
           <div class="qr-sheet-header">
-            <div class="qr-sheet-title">Customize ${escapeHtml(modProd.name)}</div>
+            <div class="qr-sheet-title">Customize Dish</div>
             <button type="button" class="qr-close-btn" data-qr-close-mod="1">&times;</button>
           </div>
-          <div style="font-size:0.84rem; color:var(--qr-muted); margin-bottom:10px;">Base price: ₹${Number(modProd.price || 0).toFixed(2)}</div>
+          <div class="qr-mod-hero">
+            <img src="${escapeHtml(safeImageUrl(modProd.image))}" alt="${escapeHtml(modProd.name)}" />
+            <div>
+              <div style="font-weight:800; font-size:0.96rem;">${escapeHtml(modProd.name)}</div>
+              <div style="font-size:0.8rem; color:var(--qr-muted); margin-top:2px;">Base &#8377;${Number(modProd.price || 0).toFixed(0)} &bull; ${escapeHtml(modProd.category || 'Special')}</div>
+            </div>
+          </div>
+          <div style="font-size:0.78rem; font-weight:800; color:var(--qr-text-soft); margin-bottom:8px;">Add-ons &amp; Taste Preferences</div>
           <div style="margin-bottom:12px;">
             ${(menu.modifiers || []).map((m) => `
               <label class="qr-mod-chip">
-                <span><input type="checkbox" class="qr-mod-checkbox" value="${escapeHtml(m.name)}" data-mod-price="${Number(m.price || 0)}" style="margin-right:8px;" /> ${escapeHtml(m.name)}</span>
-                <strong>+₹${Number(m.price || 0).toFixed(0)}</strong>
+                <span style="display:flex; align-items:center; gap:9px;">
+                  <input type="checkbox" class="qr-mod-checkbox" value="${escapeHtml(m.name)}" data-mod-price="${Number(m.price || 0)}" />
+                  ${escapeHtml(m.name)}
+                </span>
+                <strong>${Number(m.price || 0) > 0 ? `+&#8377;${Number(m.price || 0).toFixed(0)}` : 'Free'}</strong>
               </label>
             `).join('')}
           </div>
+          <div class="qr-pref-chips">
+            <button type="button" class="qr-pref-chip" data-qr-note-preset="Less Spicy">+ Less Spicy</button>
+            <button type="button" class="qr-pref-chip" data-qr-note-preset="Extra Spicy">+ Extra Spicy</button>
+            <button type="button" class="qr-pref-chip" data-qr-note-preset="No Onion &amp; Garlic (Jain)">+ Jain / No Onion</button>
+            <button type="button" class="qr-pref-chip" data-qr-note-preset="Less Oil">+ Less Oil</button>
+          </div>
           <div class="qr-field">
             <label for="qrModInstructions">Cooking instructions (optional)</label>
-            <input type="text" id="qrModInstructions" placeholder="e.g., Extra spicy, no onion..." maxlength="200" />
+            <input type="text" id="qrModInstructions" placeholder="e.g., Crispy noodles, make it less salty..." maxlength="200" />
           </div>
-          <button type="button" class="qr-primary-btn" id="btnQrAddCustomized">Add to Order</button>
+          <button type="button" class="qr-primary-btn" id="btnQrAddCustomized">Add Item to Order &bull; &#8377;${Number(modProd.price || 0).toFixed(0)}</button>
         </div>
       </div>
     ` : '';
 
+    const { subtotal: cartTotal } = getCartTotals();
     const cartSheetHtml = state.cartOpen ? `
       <div class="qr-sheet-backdrop open" id="qrCartBackdrop">
         <div class="qr-sheet">
+          <div class="qr-sheet-handle"></div>
           <div class="qr-sheet-header">
-            <div class="qr-sheet-title">Your Order &bull; ${escapeHtml(menu.tableName)}</div>
+            <div class="qr-sheet-title">Review Order &bull; ${escapeHtml(menu.tableName)}</div>
             <button type="button" class="qr-close-btn" data-qr-close-cart="1">&times;</button>
           </div>
           ${state.cart.length === 0
-            ? `<div style="text-align:center; padding:24px 0; color:var(--qr-muted);">Your cart is empty.</div>`
+            ? `<div style="text-align:center; padding:26px 0; color:var(--qr-muted);">Your plate is empty. Add dishes from the menu!</div>`
             : `
               <div style="margin-bottom:14px;">
                 ${state.cart.map((c, idx) => `
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:9px 0; border-bottom:1px solid var(--qr-border);">
+                  <div class="qr-cart-row">
                     <div style="flex:1; min-width:0;">
-                      <div style="font-weight:700; font-size:0.9rem;">${escapeHtml(c.productName)}</div>
-                      ${c.modifiers && c.modifiers.length ? `<div style="font-size:0.74rem; color:var(--qr-accent-dark);">+ ${escapeHtml(c.modifiers.join(', '))}</div>` : ''}
+                      <div style="font-weight:800; font-size:0.9rem;">${escapeHtml(c.productName)}</div>
+                      ${c.modifiers && c.modifiers.length ? `<div style="font-size:0.74rem; color:var(--qr-accent-dark); font-weight:600;">+ ${escapeHtml(c.modifiers.join(', '))}</div>` : ''}
                       ${c.instructions ? `<div style="font-size:0.74rem; color:var(--qr-muted);">Note: ${escapeHtml(c.instructions)}</div>` : ''}
-                      <div style="font-size:0.78rem; color:var(--qr-muted);">₹${Number(c.unitPrice).toFixed(0)} each</div>
+                      <div style="font-size:0.77rem; color:var(--qr-muted); margin-top:2px;">&#8377;${Number(c.unitPrice).toFixed(0)} each</div>
                     </div>
                     <div class="qr-qty-box">
-                      <button type="button" class="qr-qty-btn" data-cart-dec="${idx}">−</button>
+                      <button type="button" class="qr-qty-btn" data-cart-dec="${idx}">&minus;</button>
                       <span class="qr-qty-val">${c.quantity}</span>
                       <button type="button" class="qr-qty-btn" data-cart-inc="${idx}">+</button>
                     </div>
-                    <div style="font-weight:800; min-width:58px; text-align:right;">₹${(c.unitPrice * c.quantity).toFixed(0)}</div>
+                    <div style="font-weight:800; min-width:56px; text-align:right; font-variant-numeric:tabular-nums;">&#8377;${(c.unitPrice * c.quantity).toFixed(0)}</div>
                   </div>
                 `).join('')}
               </div>
 
-              <div style="background:#f0fdf4; border:1px solid #bbf7d0; color:#166534; border-radius:10px; padding:10px 12px; font-size:0.8rem; font-weight:700; margin-bottom:14px;">
-                No online payment needed right now. Your order goes straight to the kitchen and will be added to your Final Bill on <strong>${escapeHtml(menu.tableName)}</strong>.
+              <div style="background:#ecfdf5; border:1px solid #a7f3d0; color:#065f46; border-radius:12px; padding:10px 12px; font-size:0.79rem; font-weight:700; margin-bottom:13px;">
+                No online payment required now. Your order goes straight to the kitchen &amp; will be added to your Final Bill on <strong>${escapeHtml(menu.tableName)}</strong>.
               </div>
 
               ${state.submitError ? `<div class="qr-error-box">${escapeHtml(state.submitError)}</div>` : ''}
 
-              <div class="qr-field">
-                <label for="qrGuestNameInput">Your Name *</label>
-                <input type="text" id="qrGuestNameInput" placeholder="Enter your full name" value="${escapeHtml(state.guestName)}" maxlength="80" required />
-              </div>
-              <div class="qr-field">
-                <label for="qrGuestPhoneInput">Mobile Number *</label>
-                <input type="tel" id="qrGuestPhoneInput" placeholder="10-digit mobile number" value="${escapeHtml(state.guestPhone)}" maxlength="15" required />
-              </div>
-              <div class="qr-field">
-                <label for="qrOrderNotesInput">Order Note (Optional)</label>
-                <input type="text" id="qrOrderNotesInput" placeholder="e.g., Serve starters first" value="${escapeHtml(state.orderNotes)}" maxlength="300" />
+              <div class="qr-guest-box">
+                <div class="qr-guest-box-title">Guest Details (for KOT &amp; Final Printed Bill)</div>
+                <div class="qr-field">
+                  <label for="qrGuestNameInput">Your Name *</label>
+                  <input type="text" id="qrGuestNameInput" placeholder="Enter your full name" value="${escapeHtml(state.guestName)}" maxlength="80" required />
+                </div>
+                <div class="qr-field">
+                  <label for="qrGuestPhoneInput">Mobile Number *</label>
+                  <input type="tel" inputmode="numeric" id="qrGuestPhoneInput" placeholder="10-digit mobile number" value="${escapeHtml(state.guestPhone)}" maxlength="15" required />
+                </div>
+                <div class="qr-field">
+                  <label for="qrOrderNotesInput">Kitchen Note (Optional)</label>
+                  <input type="text" id="qrOrderNotesInput" placeholder="e.g., Serve starters first" value="${escapeHtml(state.orderNotes)}" maxlength="300" />
+                </div>
               </div>
 
-              <div style="display:flex; justify-content:space-between; align-items:center; font-size:1rem; font-weight:800; margin:12px 0;">
-                <span>Order Total (Added to Final Bill)</span>
-                <span>₹${cartTotal.toFixed(2)}</span>
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:1rem; font-weight:800; margin:12px 2px 14px;">
+                <span>Order Total (Post-Bill)</span>
+                <span style="font-variant-numeric:tabular-nums;">&#8377;${cartTotal.toFixed(2)}</span>
               </div>
 
               <button type="button" class="qr-primary-btn" id="btnSubmitQrOrder" ${state.submitting ? 'disabled' : ''}>
@@ -438,134 +762,195 @@ export function initQrMenuPage() {
     const trackerSheetHtml = state.trackerOpen ? `
       <div class="qr-sheet-backdrop open" id="qrTrackerBackdrop">
         <div class="qr-sheet">
+          <div class="qr-sheet-handle"></div>
           <div class="qr-sheet-header">
-            <div class="qr-sheet-title">My Orders &bull; ${escapeHtml(menu.tableName)}</div>
+            <div class="qr-sheet-title">Live Table Orders &bull; ${escapeHtml(menu.tableName)}</div>
             <button type="button" class="qr-close-btn" data-qr-close-tracker="1">&times;</button>
           </div>
           ${state.trackedOrders.length === 0
             ? `<div style="text-align:center; padding:24px 0; color:var(--qr-muted);">You haven't placed an order from this phone yet.</div>`
             : `
-              <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:12px; padding:12px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center;">
+              <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:14px; padding:12px 14px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center;">
                 <div>
-                  <div style="font-size:0.78rem; color:#9a3412; font-weight:700;">Active Running Table Bill</div>
-                  <div style="font-size:0.75rem; color:#78716c;">Pay final bill when you finish dining</div>
+                  <div style="font-size:0.8rem; color:#9a3412; font-weight:800;">Running Table Total</div>
+                  <div style="font-size:0.74rem; color:#78716c;">Settle final bill at checkout</div>
                 </div>
-                <div style="font-size:1.15rem; font-weight:800; color:#9a3412;">₹${runningActiveTotal.toFixed(2)}</div>
+                <div style="font-size:1.2rem; font-weight:800; color:#9a3412; font-variant-numeric:tabular-nums;">&#8377;${runningActiveTotal.toFixed(2)}</div>
               </div>
               ${state.trackedOrders.map((entry) => {
                 const ord = entry.summary;
                 if (!ord) return '';
-                const isReady = ['Ready', 'Served'].includes(ord.kitchenStatus) || ord.status === 'Completed';
+                const settled = ord.status === 'Completed';
+                const kStat = String(ord.kitchenStatus || 'Pending');
+                const cookingDone = settled || ['In Progress', 'Preparing', 'Ready', 'Served'].includes(kStat);
+                const readyDone = settled || ['Ready', 'Served'].includes(kStat);
                 return `
                   <div class="qr-order-status-card">
-                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
                       <div>
                         <strong>Token #${Number(ord.tokenNumber || 0)}</strong>
                         ${ord.kotNumber ? `<span style="font-size:0.78rem; color:var(--qr-muted);"> &bull; ${escapeHtml(ord.kotNumber)}</span>` : ''}
                       </div>
-                      <span class="qr-status-pill ${isReady ? 'ready' : ''}">
-                        ${ord.status === 'Completed' ? 'Final Bill Settled' : `Kitchen: ${escapeHtml(ord.kitchenStatus || 'Pending')}`}
+                      <span class="qr-status-pill ${readyDone ? 'ready' : ''}">
+                        ${settled ? 'Final Bill Settled' : `Kitchen: ${escapeHtml(kStat)}`}
                       </span>
                     </div>
-                    <div style="font-size:0.8rem; color:var(--qr-muted); margin-bottom:8px;">
+                    <div class="qr-progress-track">
+                      <div class="qr-step ${settled ? 'complete' : 'done'}">1. Sent to Kitchen</div>
+                      <div class="qr-step ${settled ? 'complete' : cookingDone ? 'done' : ''}">2. Cooking</div>
+                      <div class="qr-step ${readyDone ? 'complete' : ''}">3. ${settled ? 'Billed' : 'Ready'}</div>
+                    </div>
+                    <div style="font-size:0.79rem; color:var(--qr-muted); margin-bottom:8px;">
                       Guest: <strong>${escapeHtml(ord.customerName)}</strong> &bull; ${escapeHtml(ord.time || '')}
                     </div>
                     ${(ord.items || []).map((it) => `
                       <div style="display:flex; justify-content:space-between; font-size:0.84rem; padding:3px 0;">
                         <span>${escapeHtml(it.productName)} &times; ${Number(it.quantity)}</span>
-                        <strong>₹${(Number(it.price || 0) * Number(it.quantity || 1)).toFixed(0)}</strong>
+                        <strong style="font-variant-numeric:tabular-nums;">&#8377;${(Number(it.price || 0) * Number(it.quantity || 1)).toFixed(0)}</strong>
                       </div>
                     `).join('')}
                     <div style="border-top:1px dashed var(--qr-border); margin-top:8px; padding-top:8px; display:flex; justify-content:space-between; font-weight:800; font-size:0.9rem;">
                       <span>Round Total (${escapeHtml(ord.paymentStatus || 'Pending')})</span>
-                      <span>₹${Number(ord.grandTotal || 0).toFixed(2)}</span>
+                      <span style="font-variant-numeric:tabular-nums;">&#8377;${Number(ord.grandTotal || 0).toFixed(2)}</span>
                     </div>
                   </div>
                 `;
               }).join('')}
-              <button type="button" class="qr-primary-btn" data-qr-close-tracker="1">+ Add More Items</button>
+              <button type="button" class="qr-primary-btn" data-qr-close-tracker="1">+ Order More Dishes</button>
             `
           }
         </div>
       </div>
     ` : '';
 
-    root.innerHTML = `
-      <header class="qr-header">
-        <div class="qr-header-top">
-          <div class="qr-brand">
-            <img src="/chinese_wala_logo.svg" alt="Chinese Wala" />
-            <div>
-              <div class="qr-brand-title">${escapeHtml(menu.restaurantName || 'Chinese Wala')}</div>
-              <div class="qr-brand-sub">${escapeHtml(menu.store)} &bull; Self-Order Menu</div>
-            </div>
+    const catIndexHtml = state.catIndexOpen ? `
+      <div class="qr-sheet-backdrop open" id="qrCatIndexBackdrop">
+        <div class="qr-sheet">
+          <div class="qr-sheet-handle"></div>
+          <div class="qr-sheet-header">
+            <div class="qr-sheet-title">Jump to Category</div>
+            <button type="button" class="qr-close-btn" data-qr-close-index="1">&times;</button>
           </div>
-          <div class="qr-header-actions">
-            <span class="qr-table-pill">${escapeHtml(menu.tableName)}</span>
-            ${trackedCount > 0 ? `<button type="button" class="qr-track-btn" id="btnOpenOrderTracker">Orders (${trackedCount})</button>` : ''}
+          <div class="qr-index-grid">
+            ${state.orderedCats.map((cat) => {
+              const cnt = state.categoryCounts.get(cat) || 0;
+              if (!cnt) return '';
+              return `
+                <button type="button" class="qr-index-btn" data-qr-jump-cat="${escapeHtml(cat)}">
+                  <span>${escapeHtml(cat)}</span>
+                  <span class="qr-cat-pill-count">${cnt}</span>
+                </button>
+              `;
+            }).join('')}
           </div>
         </div>
-        <div class="qr-postbill-note">
-          <span>Ordering for <strong>${escapeHtml(menu.tableName)}</strong></span>
-          <span>No payment now &bull; Pay Final Bill later</span>
-        </div>
-      </header>
+      </div>
+    ` : '';
 
-      <section class="qr-controls">
-        <div class="qr-search-row">
-          <input type="search" id="qrSearchInput" class="qr-search-input" placeholder="Search noodles, momos, manchurian..." value="${escapeHtml(state.search)}" />
-          <button type="button" id="btnQrVegToggle" class="qr-veg-toggle ${state.vegOnly ? 'active' : ''}">
-            <span class="qr-veg-dot"></span> Veg Only
-          </button>
-        </div>
-        <div class="qr-cat-strip">${catsHtml}</div>
-      </section>
-
-      <main class="qr-menu-list">${dishesHtml}</main>
-
-      ${cartCount > 0 ? `
-        <div class="qr-bottom-bar">
-          <button type="button" class="qr-bottom-btn" id="btnOpenCartSheet">
-            <span>${cartCount} Item${cartCount > 1 ? 's' : ''} &bull; ₹${cartTotal.toFixed(0)}</span>
-            <span>Review &amp; Place Order &rarr;</span>
-          </button>
-        </div>
-      ` : ''}
-
-      ${modSheetHtml}
-      ${cartSheetHtml}
-      ${trackerSheetHtml}
-    `;
-
-    const searchInput = document.getElementById('qrSearchInput');
-    if (searchInput) {
-      searchInput.addEventListener('input', (e) => {
-        state.search = e.target.value;
-        const selStart = e.target.selectionStart;
-        render();
-        const nextEl = document.getElementById('qrSearchInput');
-        if (nextEl) {
-          nextEl.focus();
-          if (typeof selStart === 'number') nextEl.setSelectionRange(selStart, selStart);
-        }
-      });
-    }
+    slot.innerHTML = `${modSheetHtml}${cartSheetHtml}${trackerSheetHtml}${catIndexHtml}`;
   }
+
+  function renderToast() {
+    const slot = document.getElementById('qrToastSlot');
+    if (!slot) return;
+    slot.innerHTML = state.toastMsg ? `<div class="qr-toast">${escapeHtml(state.toastMsg)}</div>` : '';
+  }
+
+  function render() {
+    if (state.loading) {
+      root.innerHTML = `
+        <div class="qr-state-card">
+          <img src="/chinese_wala_logo.svg" alt="Chinese Wala" style="width: 108px; margin-bottom: 14px;" />
+          <div style="font-size: 1.05rem; font-weight: 800;">Opening your table menu...</div>
+          <div style="font-size: 0.85rem; color: var(--qr-muted); margin-top: 6px;">Preparing fresh dishes and live table ordering</div>
+        </div>
+      `;
+      return;
+    }
+
+    if (state.error || !state.menu) {
+      root.innerHTML = `
+        <div class="qr-state-card">
+          <img src="/chinese_wala_logo.svg" alt="Chinese Wala" style="width: 108px; margin-bottom: 14px;" />
+          <div style="font-size: 1.1rem; font-weight: 800; color: #b91c1c;">QR Code Not Valid</div>
+          <p style="font-size: 0.9rem; color: var(--qr-muted); margin: 8px 0 0;">
+            ${escapeHtml(state.error || 'Please scan the QR sticker placed on your dining table.')}
+          </p>
+        </div>
+      `;
+      return;
+    }
+
+    ensureShellMounted();
+    renderHero();
+    mountControlsOnce();
+    renderMenuFeed();
+    renderDock();
+    renderModals();
+    renderToast();
+  }
+
+  root.addEventListener('change', (e) => {
+    if (e.target && e.target.classList && e.target.classList.contains('qr-mod-checkbox')) {
+      updateCustomizeTotalPreview();
+    }
+  });
 
   root.addEventListener('click', (e) => {
     const t = e.target;
     if (!t || !t.closest) return;
 
+    if (t.closest('#btnQrClearSearch')) {
+      state.search = '';
+      const inp = document.getElementById('qrSearchInput');
+      if (inp) {
+        inp.value = '';
+        inp.focus();
+      }
+      const clearBtn = document.getElementById('btnQrClearSearch');
+      if (clearBtn) clearBtn.style.display = 'none';
+      renderMenuFeed();
+      return;
+    }
+
+    if (t.closest('#btnQrResetFilters')) {
+      state.search = '';
+      state.category = 'All';
+      state.popularOnly = false;
+      state.vegOnly = false;
+      const inp = document.getElementById('qrSearchInput');
+      if (inp) inp.value = '';
+      const clearBtn = document.getElementById('btnQrClearSearch');
+      if (clearBtn) clearBtn.style.display = 'none';
+      const vegBtn = document.getElementById('btnQrVegToggle');
+      if (vegBtn) vegBtn.classList.remove('active');
+      renderCategoryPills();
+      renderMenuFeed();
+      return;
+    }
+
+    if (t.closest('#btnQrPopularFilter')) {
+      state.popularOnly = !state.popularOnly;
+      state.category = 'All';
+      renderCategoryPills();
+      renderMenuFeed();
+      return;
+    }
+
     const catBtn = t.closest('[data-qr-cat]');
     if (catBtn) {
+      state.popularOnly = false;
       state.category = catBtn.getAttribute('data-qr-cat') || 'All';
-      render();
+      renderCategoryPills();
+      renderMenuFeed();
       return;
     }
 
     if (t.closest('#btnQrVegToggle')) {
       state.vegOnly = !state.vegOnly;
-      render();
+      const vegBtn = document.getElementById('btnQrVegToggle');
+      if (vegBtn) vegBtn.classList.toggle('active', state.vegOnly);
+      renderMenuFeed();
       return;
     }
 
@@ -591,13 +976,26 @@ export function initQrMenuPage() {
     if (custBtn && state.menu) {
       const pid = custBtn.getAttribute('data-qr-customize');
       state.customizeProduct = (state.menu.products || []).find((p) => String(p.id) === String(pid)) || null;
-      render();
+      renderModals();
+      return;
+    }
+
+    const presetBtn = t.closest('[data-qr-note-preset]');
+    if (presetBtn) {
+      const instrEl = document.getElementById('qrModInstructions');
+      const phrase = presetBtn.getAttribute('data-qr-note-preset') || '';
+      if (instrEl && phrase) {
+        const cur = instrEl.value.trim();
+        if (!cur.toLowerCase().includes(phrase.toLowerCase())) {
+          instrEl.value = cur ? `${cur}, ${phrase}` : phrase;
+        }
+      }
       return;
     }
 
     if (t.closest('[data-qr-close-mod]') || t.id === 'qrCustomizeBackdrop') {
       state.customizeProduct = null;
-      render();
+      renderModals();
       return;
     }
 
@@ -622,14 +1020,50 @@ export function initQrMenuPage() {
       });
       state.pendingIdemKey = null;
       state.customizeProduct = null;
-      render();
+      syncProductAndDockUi(prod.id);
+      renderModals();
+      showToast(`Added ${prod.name}`);
+      return;
+    }
+
+    if (t.closest('#btnOpenCatIndex')) {
+      state.catIndexOpen = true;
+      renderModals();
+      return;
+    }
+
+    if (t.closest('[data-qr-close-index]') || t.id === 'qrCatIndexBackdrop') {
+      state.catIndexOpen = false;
+      renderModals();
+      return;
+    }
+
+    const jumpBtn = t.closest('[data-qr-jump-cat]');
+    if (jumpBtn) {
+      const cat = jumpBtn.getAttribute('data-qr-jump-cat') || 'All';
+      state.catIndexOpen = false;
+      state.popularOnly = false;
+      state.search = '';
+      const inp = document.getElementById('qrSearchInput');
+      if (inp) inp.value = '';
+      const clearBtn = document.getElementById('btnQrClearSearch');
+      if (clearBtn) clearBtn.style.display = 'none';
+      state.category = 'All';
+      renderCategoryPills();
+      renderMenuFeed();
+      renderModals();
+      const targetSec = document.getElementById(`qr-sec-${slugifyCat(cat)}`);
+      if (targetSec) {
+        const y = targetSec.getBoundingClientRect().top + window.scrollY - 110;
+        window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+      }
       return;
     }
 
     if (t.closest('#btnOpenCartSheet')) {
       state.cartOpen = true;
       state.submitError = '';
-      render();
+      renderModals();
       return;
     }
 
@@ -641,7 +1075,7 @@ export function initQrMenuPage() {
       if (phoneEl) state.guestPhone = phoneEl.value;
       if (notesEl) state.orderNotes = notesEl.value;
       state.cartOpen = false;
-      render();
+      renderModals();
       return;
     }
 
@@ -649,9 +1083,11 @@ export function initQrMenuPage() {
     if (cartInc) {
       const idx = Number(cartInc.getAttribute('data-cart-inc'));
       if (state.cart[idx]) {
+        const pid = state.cart[idx].productId;
         state.cart[idx].quantity = Math.min(50, state.cart[idx].quantity + 1);
         state.pendingIdemKey = null;
-        render();
+        syncProductAndDockUi(pid);
+        renderModals();
       }
       return;
     }
@@ -660,10 +1096,12 @@ export function initQrMenuPage() {
     if (cartDec) {
       const idx = Number(cartDec.getAttribute('data-cart-dec'));
       if (state.cart[idx]) {
+        const pid = state.cart[idx].productId;
         if (state.cart[idx].quantity > 1) state.cart[idx].quantity -= 1;
         else state.cart.splice(idx, 1);
         state.pendingIdemKey = null;
-        render();
+        syncProductAndDockUi(pid);
+        renderModals();
       }
       return;
     }
@@ -676,13 +1114,13 @@ export function initQrMenuPage() {
     if (t.closest('#btnOpenOrderTracker')) {
       state.trackerOpen = true;
       refreshTrackedOrders();
-      render();
+      renderModals();
       return;
     }
 
     if (t.closest('[data-qr-close-tracker]') || t.id === 'qrTrackerBackdrop') {
       state.trackerOpen = false;
-      render();
+      renderModals();
     }
   });
 
@@ -701,6 +1139,13 @@ export function initQrMenuPage() {
         throw new Error((data && data.error) || 'Invalid or expired table QR code.');
       }
       state.menu = data;
+      const counts = new Map();
+      for (const p of data.products || []) {
+        const c = String(p.category || 'Special').trim();
+        counts.set(c, (counts.get(c) || 0) + 1);
+      }
+      state.categoryCounts = counts;
+      state.orderedCats = orderCategoriesForDineIn(Array.from(counts.keys()));
       state.loading = false;
       render();
       await refreshTrackedOrders();

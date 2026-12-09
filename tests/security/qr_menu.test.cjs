@@ -415,6 +415,11 @@ async function run() {
       // 1. Customer opens mobile QR menu page
       await cdp.send('Page.navigate', { url: `${baseUrl}${t4.qrPath}` });
       await cdp.waitFor(() => document.querySelectorAll('.qr-dish-card').length >= 1 && document.body.textContent.includes('Table 4'));
+      await delay(300);
+
+      // Capture top menu view (Hero + Search + Bestsellers + First Category Section)
+      const browseShot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync('C:\\Users\\mahar\\.gemini\\antigravity\\brain\\e13f3845-0263-4bdc-b6e7-f32dd0447557\\scratch\\qr_menu_browse_verify.png', Buffer.from(browseShot.data, 'base64'));
 
       // Verify full menu can actually scroll cleanly (mouseWheel + computed overflow)
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 200, y: 400, deltaX: 0, deltaY: 600 });
@@ -430,13 +435,33 @@ async function run() {
       })()`);
       assert.notStrictEqual(scrollStats.bodyOverflowY, 'hidden', 'body.qr-menu-body must allow vertical scroll');
       assert.ok(scrollStats.scrollY > 100, `Expected mouseWheel scroll on /menu to scroll >100px, got ${scrollStats.scrollY}`);
-      await cdp.eval('window.scrollTo(0, 0)');
 
-      // Add first item, open Cart sheet, fill Customer Name & Mobile, submit order
+      // Verify adding while scrolled preserves scroll position (no scroll reset jump)
+      const scrollBeforeAdd = await cdp.eval('window.scrollY');
       await cdp.eval(`(() => { document.querySelector('[data-qr-add]').click(); })()`);
       await cdp.waitFor(() => Boolean(document.getElementById('btnOpenCartSheet')));
+      const scrollAfterAdd = await cdp.eval('window.scrollY');
+      assert.ok(Math.abs(scrollAfterAdd - scrollBeforeAdd) < 40, `Adding item should not jump scroll (${scrollBeforeAdd} -> ${scrollAfterAdd})`);
+
+      // Test Customize Sheet + Browse Menu Index Sheet
+      await cdp.eval(`(() => { document.getElementById('btnOpenCatIndex').click(); })()`);
+      await cdp.waitFor(() => Boolean(document.querySelector('#qrCatIndexBackdrop.open')));
+      await cdp.eval(`(() => { document.querySelector('[data-qr-close-index]').click(); })()`);
+
+      await cdp.eval(`(() => { const btn = document.querySelector('[data-qr-customize]'); if (btn) btn.click(); })()`);
+      await cdp.waitFor(() => Boolean(document.querySelector('#qrCustomizeBackdrop.open')));
+      await cdp.eval(`(() => {
+        const preset = document.querySelector('[data-qr-note-preset]');
+        if (preset) preset.click();
+        document.getElementById('btnQrAddCustomized').click();
+      })()`);
+      await cdp.waitFor(() => !document.querySelector('#qrCustomizeBackdrop.open'));
+
+      // Open Cart sheet, capture screenshot, fill Customer Name & Mobile, submit order
       await cdp.eval(`(() => { document.getElementById('btnOpenCartSheet').click(); })()`);
       await cdp.waitFor(() => Boolean(document.getElementById('qrGuestNameInput')));
+      const cartShot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync('C:\\Users\\mahar\\.gemini\\antigravity\\brain\\e13f3845-0263-4bdc-b6e7-f32dd0447557\\scratch\\qr_menu_cart_verify.png', Buffer.from(cartShot.data, 'base64'));
       await cdp.eval(`(() => {
         document.getElementById('qrGuestNameInput').value = 'Devika Nair';
         document.getElementById('qrGuestPhoneInput').value = '9876543219';
