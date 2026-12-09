@@ -68,6 +68,7 @@ const { resolveContainedFilePath } = require('./lib/security/nodePathGuard.cjs')
 const {
   ensureAndListQrTokens,
   getPublicQrOrderStatus,
+  invalidateQrCatalogCache,
   placePublicQrOrder,
   resolvePublicQrMenu,
   rotateTableQrToken
@@ -351,7 +352,8 @@ app.use(async (req, res, next) => {
           ip,
           bucket: bucketSpec.name,
           maxRequests: bucketSpec.max,
-          windowMs: RATE_LIMIT_WINDOW
+          windowMs: RATE_LIMIT_WINDOW,
+          fastRead: bucketSpec.name === 'ex_qr_menu'
         });
         if (!rateCheck.allowed) {
           res.setHeader('Retry-After', String(rateCheck.retryAfterSec || 60));
@@ -485,7 +487,8 @@ app.get('/api/public/qr/menu', async (req, res) => {
     const qrRes = await resolvePublicQrMenu({
       dbAdapter: sqliteDbAdapter,
       rawToken: (req.query && (req.query.t || req.query.token)) || '',
-      clientIp: resolveClientIp(req)
+      clientIp: resolveClientIp(req),
+      catalogCacheKey: db
     });
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
@@ -5318,6 +5321,7 @@ app.post('/api/pos/products', authenticateToken, (req, res) => {
       auth.store === 'All' ? 'ADIT CAMPUS' : auth.store
     );
 
+    invalidateQrCatalogCache(db);
     const io = req.app.get('io');
     if (io) io.emit('menu_update');
 
@@ -5397,6 +5401,7 @@ app.put('/api/pos/products/:id', authenticateToken, (req, res) => {
       auth.store === 'All' ? 'ADIT CAMPUS' : auth.store
     );
 
+    invalidateQrCatalogCache(db);
     const io = req.app.get('io');
     if (io) io.emit('menu_update');
 
@@ -5429,6 +5434,7 @@ app.delete('/api/pos/products/:id', authenticateToken, (req, res) => {
     }
 
     db.prepare('DELETE FROM pos_products WHERE id = ?').run(id);
+    invalidateQrCatalogCache(db);
     db.prepare(`
       INSERT INTO pos_audit_logs (id, timestamp, action, userId, userName, details, store)
       VALUES (?, ?, 'DELETE_MENU_ITEM', ?, ?, ?, ?)
@@ -5441,6 +5447,7 @@ app.delete('/api/pos/products/:id', authenticateToken, (req, res) => {
       auth.store === 'All' ? 'ADIT CAMPUS' : auth.store
     );
 
+    invalidateQrCatalogCache(db);
     const io = req.app.get('io');
     if (io) io.emit('menu_update');
 
@@ -6029,6 +6036,7 @@ app.post('/api/pos/products/bulk-import', authenticateToken, (req, res) => {
       throw txErr;
     }
 
+    invalidateQrCatalogCache(db);
     const io = req.app.get('io');
     if (io) io.emit('menu_update');
 

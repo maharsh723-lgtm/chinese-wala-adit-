@@ -1,14 +1,14 @@
-import '../style.css';
+import '../../style.css';
 
 export const metadata = {
   description: 'Chinese Wala ADIT Campus - Enterprise restaurant chain, QSR and franchise operations management.',
 };
 
-export default function RootLayout({ children }) {
+export default function PosRootLayout({ children }) {
   return (
     <html lang="en">
       <head>
-        <title>Chinese Wala - ADIT Campus QSR & POS Platform</title>
+        <title>Chinese Wala - ADIT Campus QSR &amp; POS Platform</title>
         <base href="/" />
         <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
         <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ag-grid-community/styles/ag-grid.css" />

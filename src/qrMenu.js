@@ -449,8 +449,11 @@ export function initQrMenuPage() {
     renderCategoryPills();
   }
 
-  function renderDishCard(p, hasModifiers) {
+  function renderDishCard(p, hasModifiers, eager = false) {
     const isBest = Boolean(p.isPopular || p.isFavorite);
+    const loadAttrs = eager
+      ? 'loading="eager" fetchpriority="high" decoding="sync"'
+      : 'loading="lazy" decoding="async"';
     return `
       <article class="qr-dish-card">
         <div class="qr-dish-info">
@@ -466,7 +469,7 @@ export function initQrMenuPage() {
           </div>
         </div>
         <div class="qr-dish-media">
-          <img src="${escapeHtml(safeImageUrl(p.image))}" alt="${escapeHtml(p.name)}" class="qr-dish-img" loading="lazy" />
+          <img src="${escapeHtml(safeImageUrl(p.image))}" alt="${escapeHtml(p.name)}" class="qr-dish-img" width="110" height="98" ${loadAttrs} />
           <div class="qr-dish-cta-float" data-dish-cta="${escapeHtml(p.id)}">
             ${buildProductCtaHtml(p.id, false)}
           </div>
@@ -524,10 +527,10 @@ export function initQrMenuPage() {
           <div class="qr-section-sub">Most loved on ${escapeHtml(menu.store)}</div>
         </div>
         <div class="qr-pop-rail">
-          ${popularItems.map((p) => `
+          ${popularItems.map((p, idx) => `
             <div class="qr-pop-card">
               <div class="qr-pop-img-wrap">
-                <img src="${escapeHtml(safeImageUrl(p.image))}" alt="${escapeHtml(p.name)}" class="qr-pop-img" loading="lazy" />
+                <img src="${escapeHtml(safeImageUrl(p.image))}" alt="${escapeHtml(p.name)}" class="qr-pop-img" width="176" height="112" ${idx < 3 ? 'loading="eager" fetchpriority="high"' : 'loading="lazy" decoding="async"'} />
                 <span class="qr-pop-badge">&#9733; Popular</span>
               </div>
               <div class="qr-pop-body">
@@ -558,7 +561,7 @@ export function initQrMenuPage() {
         byCat.get(c).push(p);
       }
       const orderedSectionCats = orderCategoriesForDineIn(Array.from(byCat.keys()));
-      sectionsHtml = orderedSectionCats.map((cat) => {
+      sectionsHtml = orderedSectionCats.map((cat, secIdx) => {
         const items = byCat.get(cat) || [];
         return `
           <section class="qr-cat-section" id="qr-sec-${escapeHtml(slugifyCat(cat))}">
@@ -569,7 +572,7 @@ export function initQrMenuPage() {
               </div>
             </div>
             <div class="qr-menu-list">
-              ${items.map((p) => renderDishCard(p, hasModifiers)).join('')}
+              ${items.map((p, idx) => renderDishCard(p, hasModifiers, secIdx === 0 && idx < 4)).join('')}
             </div>
           </section>
         `;
@@ -589,7 +592,7 @@ export function initQrMenuPage() {
             </div>
           </div>
           <div class="qr-menu-list">
-            ${filtered.map((p) => renderDishCard(p, hasModifiers)).join('')}
+            ${filtered.map((p, idx) => renderDishCard(p, hasModifiers, idx < 6)).join('')}
           </div>
         </section>
       `;
@@ -1124,38 +1127,88 @@ export function initQrMenuPage() {
     }
   });
 
+  function applyLoadedMenuData(data) {
+    state.menu = data;
+    const counts = new Map();
+    for (const p of data.products || []) {
+      const c = String(p.category || 'Special').trim();
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    state.categoryCounts = counts;
+    state.orderedCats = orderCategoriesForDineIn(Array.from(counts.keys()));
+    state.loading = false;
+    state.error = '';
+  }
+
   async function boot() {
-    render();
     if (!tableToken) {
       state.loading = false;
       state.error = 'Missing table QR code. Please scan the QR sticker on your table.';
       render();
       return;
     }
+
+    const menuCacheKey = `cw_qr_menu_v1_${tableToken.slice(0, 16)}`;
+    let hadWarmCache = false;
+    let cachedSig = '';
     try {
-      const res = await fetch(`${API_BASE}/api/public/qr/menu?t=${encodeURIComponent(tableToken)}`);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.valid) {
+      const rawCached = sessionStorage.getItem(menuCacheKey);
+      if (rawCached) {
+        const parsed = JSON.parse(rawCached);
+        if (parsed && parsed.data && parsed.data.valid && (Date.now() - Number(parsed.ts || 0)) < 180000) {
+          applyLoadedMenuData(parsed.data);
+          cachedSig = `${parsed.data.tableName}:${(parsed.data.products || []).length}:${(parsed.data.modifiers || []).length}`;
+          hadWarmCache = true;
+          render();
+        }
+      }
+    } catch {}
+
+    if (!hadWarmCache) {
+      render();
+    }
+
+    try {
+      let ok = false;
+      let data = {};
+      if (!API_BASE && window.__cwQrMenuToken === tableToken && window.__cwQrMenuPromise) {
+        const pre = await window.__cwQrMenuPromise;
+        window.__cwQrMenuPromise = null;
+        if (pre) {
+          ok = Boolean(pre.ok);
+          data = pre.data || {};
+        }
+      }
+      if (!ok && (!data || !data.error)) {
+        const res = await fetch(`${API_BASE}/api/public/qr/menu?t=${encodeURIComponent(tableToken)}`);
+        ok = res.ok;
+        data = await res.json().catch(() => ({}));
+      }
+      if (!ok || !data.valid) {
+        try { sessionStorage.removeItem(menuCacheKey); } catch {}
         throw new Error((data && data.error) || 'Invalid or expired table QR code.');
       }
-      state.menu = data;
-      const counts = new Map();
-      for (const p of data.products || []) {
-        const c = String(p.category || 'Special').trim();
-        counts.set(c, (counts.get(c) || 0) + 1);
+
+      try {
+        sessionStorage.setItem(menuCacheKey, JSON.stringify({ ts: Date.now(), data }));
+      } catch {}
+
+      const freshSig = `${data.tableName}:${(data.products || []).length}:${(data.modifiers || []).length}`;
+      applyLoadedMenuData(data);
+      if (!hadWarmCache || freshSig !== cachedSig) {
+        render();
       }
-      state.categoryCounts = counts;
-      state.orderedCats = orderCategoriesForDineIn(Array.from(counts.keys()));
-      state.loading = false;
-      render();
       await refreshTrackedOrders();
       if (!state.pollTimer) {
         state.pollTimer = setInterval(refreshTrackedOrders, 10000);
       }
     } catch (err) {
-      state.loading = false;
-      state.error = (err && err.message) || 'Could not load table menu.';
-      render();
+      if (!hadWarmCache || err) {
+        state.menu = null;
+        state.loading = false;
+        state.error = (err && err.message) || 'Could not load table menu.';
+        render();
+      }
     }
   }
 

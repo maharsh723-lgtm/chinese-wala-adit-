@@ -7,11 +7,37 @@
     <title>Chinese Wala — Table QR Menu</title>
     <base href="/">
     <meta name="description" content="Scan your table QR to browse the Chinese Wala menu and send your order to the kitchen.">
+    <link rel="icon" href="/chinese_wala_logo.svg" type="image/svg+xml">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
     <link rel="stylesheet" href="./src/qrMenu.css">
+    <script>
+      (function () {
+        try {
+          var p = new URLSearchParams(window.location.search || '');
+          var t = (p.get('t') || p.get('token') || '').trim();
+          if (!t) return;
+          window.__cwQrMenuToken = t;
+          window.__cwQrMenuPromise = fetch('/api/public/qr/menu?t=' + encodeURIComponent(t), { credentials: 'same-origin' })
+            .then(function (r) {
+              return r.json().catch(function () { return {}; }).then(function (d) {
+                return { ok: r.ok, status: r.status, data: d };
+              });
+            })
+            .catch(function () { return null; });
+        } catch (e) {}
+      })();
+    </script>
 </head>
 <body class="qr-menu-body">
-    <div id="qrMenuRoot" class="qr-app"></div>
+    <div id="qrMenuRoot" class="qr-app">
+      <div class="qr-state-card">
+        <img src="/chinese_wala_logo.svg" alt="Chinese Wala" width="108" height="44" style="width: 108px; margin-bottom: 14px;" />
+        <div style="font-size: 1.05rem; font-weight: 800;">Opening your table menu...</div>
+        <div style="font-size: 0.85rem; color: #78716c; margin-top: 6px;">Preparing fresh dishes and live table ordering</div>
+      </div>
+    </div>
     <script type="module" src="./src/qrMenuEntry.js"></script>
 </body>
 </html>
