@@ -515,16 +515,23 @@ async function run() {
       assert.strictEqual(robotsRes.status, 200);
       assert.ok(robotsRes.raw.includes('Disallow: /menu'), 'robots.txt must disallow /menu');
 
-      // 2. Built /menu JS chunks must contain ZERO staff/admin endpoints or secret names
+      // 2. Built /menu JS chunks (Vite + Standalone QR Fast Shell) must contain ZERO staff/admin endpoints or secret names
       const distAssetsDir = path.join(ROOT, 'dist', 'assets');
+      const inspectFiles = [];
       if (fs.existsSync(distAssetsDir)) {
-        const menuJsFiles = fs.readdirSync(distAssetsDir).filter((f) => /^menu-.*\.js$/.test(f));
-        assert.ok(menuJsFiles.length > 0, 'dist/assets/menu-*.js must exist after vite build');
-        for (const f of menuJsFiles) {
-          const content = fs.readFileSync(path.join(distAssetsDir, f), 'utf8');
-          for (const forbidden of ['/api/state', '/api/employees', '/api/pos/', '/api/pl/', '/api/export/', 'JWT_SECRET', 'TOTP_ENCRYPTION_KEY']) {
-            assert.strictEqual(content.includes(forbidden), false, `QR menu bundle ${f} must not contain ${forbidden}`);
-          }
+        for (const f of fs.readdirSync(distAssetsDir).filter((n) => /^menu-.*\.js$/.test(n))) {
+          inspectFiles.push({ label: `dist/assets/${f}`, fullPath: path.join(distAssetsDir, f) });
+        }
+      }
+      const qrFastJs = path.join(ROOT, 'public', 'qr-menu-app.js');
+      if (fs.existsSync(qrFastJs)) {
+        inspectFiles.push({ label: 'public/qr-menu-app.js', fullPath: qrFastJs });
+      }
+      assert.ok(inspectFiles.length > 0, 'Built QR JS bundle must exist');
+      for (const item of inspectFiles) {
+        const content = fs.readFileSync(item.fullPath, 'utf8');
+        for (const forbidden of ['/api/state', '/api/employees', '/api/pos/', '/api/pl/', '/api/export/', 'JWT_SECRET', 'TOTP_ENCRYPTION_KEY']) {
+          assert.strictEqual(content.includes(forbidden), false, `QR menu bundle ${item.label} must not contain ${forbidden}`);
         }
       }
 

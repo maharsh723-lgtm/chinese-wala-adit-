@@ -9,10 +9,11 @@
   "scripts": {
     "dev": "next dev",
     "dev:server": "node server.cjs",
-    "build": "next build --webpack",
-    "build:cf": "opennextjs-cloudflare build",
-    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
-    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
+    "build:qr": "node tools/build_qr_assets.mjs",
+    "build": "node tools/build_qr_assets.mjs && next build --webpack",
+    "build:cf": "node tools/build_qr_assets.mjs && opennextjs-cloudflare build",
+    "preview": "node tools/build_qr_assets.mjs && opennextjs-cloudflare build && opennextjs-cloudflare preview",
+    "deploy": "node tools/build_qr_assets.mjs && opennextjs-cloudflare build && opennextjs-cloudflare deploy",
     "start": "next start",
     "serve": "next build --webpack && next start"
   },
