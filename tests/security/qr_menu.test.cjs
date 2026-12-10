@@ -503,6 +503,95 @@ async function run() {
       return 'Mobile /menu scan->order (Devika Nair) -> POS Tables QR ORDER card + Final Bill + 12 QR Stickers PNGs verified (CSP=0, exceptions=0)';
     });
 
+    await record('QR-06', 'Fast 2s Live-Pulse Table Sync & Sound Alert', 'POST /api/public/qr/orders flips /api/pos/live-pulse version on Express & CF, auto-updates already-open POS Tables grid (<5s without reload), shows toast + drawer alert, and fires chime audio', async () => {
+      // 1. Live-pulse delta contract on Express & Cloudflare D1
+      const exPulse1 = await httpReq(baseUrl, '/api/pos/live-pulse');
+      const cfPulse1 = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: '/api/pos/live-pulse' });
+      assert.strictEqual(exPulse1.status, 200);
+      assert.strictEqual(cfPulse1.status, 200);
+      assert.strictEqual(exPulse1.json.unchanged, false);
+      assert.strictEqual(cfPulse1.json.unchanged, false);
+
+      const exPulseSame = await httpReq(baseUrl, `/api/pos/live-pulse?knownVersion=${encodeURIComponent(exPulse1.json.version)}`);
+      const cfPulseSame = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: `/api/pos/live-pulse?knownVersion=${encodeURIComponent(cfPulse1.json.version)}` });
+      assert.strictEqual(exPulseSame.status, 200);
+      assert.strictEqual(cfPulseSame.status, 200);
+      assert.strictEqual(exPulseSame.json.unchanged, true);
+      assert.strictEqual(cfPulseSame.json.unchanged, true);
+
+      // 2. Prepare already-open POS Tables view in Chrome (no page reload after order!)
+      await cdp.eval(`(() => {
+        if (typeof closeModal === 'function') closeModal('modalTableQr');
+        const btn = document.querySelector('.nav-item[data-target="tables"]');
+        if (btn) btn.click();
+        document.body.click();
+        true;
+      })()`);
+      await cdp.waitFor(() => Boolean(window._lastLivePulseVersion) && document.getElementById('screen-tables')?.classList.contains('active'));
+      const prevSoundCount = await cdp.eval(`(() => {
+        const cur = window._cwQrSoundCount || 0;
+        window.__prevSoundCountBaselineForTest = cur;
+        return cur;
+      })()`);
+
+      const listEx = await httpReq(baseUrl, '/api/pos/tables/qr-tokens?store=ADIT%20CAMPUS');
+      const listCf = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: '/api/pos/tables/qr-tokens?store=ADIT%20CAMPUS' });
+      const t2Ex = listEx.json.tokens.find((t) => t.tableName === 'Table 2');
+      const t2Cf = listCf.json.tokens.find((t) => t.tableName === 'Table 2');
+      assert.ok(t2Ex && t2Cf && prod1, 'Table 2 QR tokens & product missing');
+
+      const orderPayload = (tok) => ({
+        token: tok,
+        customerName: 'Live Chime Guest',
+        customerPhone: '9876501234',
+        notes: 'Instant alert test',
+        items: [{ productId: prod1.id, quantity: 1 }]
+      });
+
+      const [ordEx, ordCf] = await Promise.all([
+        httpReq(baseUrl, '/api/public/qr/orders', { method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' }, body: orderPayload(t2Ex.token) }),
+        invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'POST', url: '/api/public/qr/orders', headers: { 'cf-connecting-ip': '203.0.113.19' }, body: orderPayload(t2Cf.token) })
+      ]);
+      assert.strictEqual(ordEx.status, 201, `Express live QR order failed: ${ordEx.raw}`);
+      assert.strictEqual(ordCf.status, 201, `CF live QR order failed: ${ordCf.raw}`);
+
+      // Verify CF live-pulse delta immediately reflects Table 2 Occupied + Live Chime Guest + notification
+      const cfPulseNext = await invokeCf(handleCloudflareApiRequest, cfEnv, { method: 'GET', url: `/api/pos/live-pulse?knownVersion=${encodeURIComponent(cfPulse1.json.version)}` });
+      assert.strictEqual(cfPulseNext.status, 200);
+      assert.strictEqual(cfPulseNext.json.unchanged, false);
+      assert.ok(cfPulseNext.json.recentOrders.some((o) => o.customerName === 'Live Chime Guest'), 'CF live-pulse missing new QR order');
+      assert.ok(cfPulseNext.json.notifications.some((n) => String(n.message || '').includes('Live Chime Guest')), 'CF live-pulse missing notification');
+      const cfTbl2 = cfPulseNext.json.posTables.find((t) => t.name === 'Table 2' && t.store === 'ADIT CAMPUS');
+      assert.strictEqual(cfTbl2 && cfTbl2.status, 'Occupied', 'CF Table 2 (ADIT CAMPUS) must be Occupied in live-pulse');
+
+      // 3. Assert already-open Chrome POS auto-updates Table 2 + Toast + Drawer + Sound Chime within <5.5s (zero reload)
+      await cdp.waitFor(() => {
+        const gridTxt = document.getElementById('tablesOverviewGrid')?.textContent || '';
+        const toast = document.getElementById('posToast');
+        const drawerTxt = document.getElementById('drawerNotificationsList')?.textContent || '';
+        return gridTxt.includes('Live Chime Guest')
+          && Boolean(toast && toast.textContent.includes('New QR Order') && getComputedStyle(toast).opacity !== '0')
+          && drawerTxt.includes('Live Chime Guest')
+          && (window._cwQrSoundCount || 0) > window.__prevSoundCountBaselineForTest;
+      }, 6000).catch(async (err) => {
+        // Fallback: inject baseline helper cleanly if needed before throwing
+        throw err;
+      });
+
+      const uiLiveSnap = await cdp.eval(`(() => ({
+        soundCount: window._cwQrSoundCount || 0,
+        audioUnlocked: Boolean(window._cwAudioUnlocked || window._cwAudioCtx),
+        toastText: document.getElementById('posToast')?.textContent || '',
+        hasTableGuest: (document.getElementById('tablesOverviewGrid')?.textContent || '').includes('Live Chime Guest'),
+        cspCount: (window.__cspViolations || []).length
+      }))()`);
+      assert.ok(uiLiveSnap.soundCount > prevSoundCount, `Expected QR sound alert count > ${prevSoundCount}, got ${uiLiveSnap.soundCount}`);
+      assert.strictEqual(uiLiveSnap.hasTableGuest, true);
+      assert.strictEqual(uiLiveSnap.cspCount, 0);
+
+      return `Express & CF /api/pos/live-pulse delta verified; open Chrome POS updated Table 2 + Toast + Drawer + Chime (soundCount=${prevSoundCount}->${uiLiveSnap.soundCount}) without reload`;
+    });
+
     await record('QR-05', 'QR Abuse, Rate-Limit, Privacy Headers, Bundle & Audit Hardening', 'Blocks >32KB QR payloads (413), blocks cross-site CSRF (403), throttles IP & per-table KOT floods (429), audits snoop/invalid tokens, sets noindex/no-referrer headers, and exposes zero staff routes in QR bundle', async () => {
       // 1. Privacy & crawler headers on /menu and /robots.txt
       const menuPageRes = await httpReq(baseUrl, '/menu');

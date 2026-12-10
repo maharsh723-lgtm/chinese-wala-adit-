@@ -73,6 +73,7 @@ const {
   resolvePublicQrMenu,
   rotateTableQrToken
 } = require('./lib/qrService.js');
+const { getPosLivePulse } = require('./lib/livePulseService.js');
 const {
   assignEmployeeRoleAndBranch,
   deleteCustomRole,
@@ -586,6 +587,8 @@ const LOCAL_STATE_VERSION_SQL = `
     (SELECT COUNT(*) FROM checklists) || ':' ||
     (SELECT COUNT(*) FROM eod_reports) || ':' ||
     (SELECT COUNT(*) FROM leave_requests) || ':' ||
+    (SELECT COUNT(*) FROM notifications) || ':' ||
+    (SELECT COUNT(*) FROM notifications WHERE isRead = 0) || ':' ||
     (SELECT COALESCE(MAX(timestamp), '') FROM pos_audit_logs)
   ) AS version
 `;
@@ -4262,6 +4265,22 @@ app.get('/api/pos/requisitions/:id/pdf', authenticateToken, async (req, res) => 
   } catch (err) {
     console.error('Error generating PO PDF:', err);
     res.status(500).json({ error: 'Failed to generate PO PDF.' });
+  }
+});
+
+app.get('/api/pos/live-pulse', authenticateToken, async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    const pulseRes = await getPosLivePulse({
+      dbAdapter: sqliteDbAdapter,
+      user: req.user,
+      query: req.query || {},
+      reqHeaderStore: (req.headers && req.headers['x-store-name']) || null
+    });
+    return res.status(pulseRes.status).json(pulseRes.body);
+  } catch (err) {
+    console.error('Error fetching POS live pulse:', err && err.message ? err.message : err);
+    return res.status(500).json({ error: 'Failed to load live POS pulse.' });
   }
 });
 

@@ -708,6 +708,12 @@ function initApp() {
                 posKitchenOrders = data.posKitchenOrders || [];
                 posOrders = data.posOrders || [];
                 posOrderItems = data.posOrderItems || [];
+                if (!_livePulseBaselineReady && isInitial) {
+                    posOrders.forEach(o => {
+                        if (o && o.source === 'qr' && o.status === 'Active') _knownQrOrderIds.add(o.id);
+                    });
+                    _livePulseBaselineReady = true;
+                }
                 posAuditLogs = data.posAuditLogs || [];
                 posStockMovement = data.posStockMovement || [];
                 topSellingByStore = data.topSellingByStore || {};
@@ -811,13 +817,206 @@ function initApp() {
         }
     }
 
-    // Periodic Background Polling loop (only when authenticated and tab active)
+    let _livePulseInFlight = null;
+    let _livePulseBaselineReady = false;
+    const _knownQrOrderIds = new Set();
+
+    function applyLivePulsePayload(data) {
+        if (!data || data.unchanged) return;
+        if (data.version) window._lastLivePulseVersion = data.version;
+
+        const incomingTables = Array.isArray(data.posTables) ? data.posTables : null;
+        if (incomingTables) {
+            posTables = incomingTables;
+        }
+
+        if (Array.isArray(data.tableReservations)) {
+            posReservations = data.tableReservations;
+        }
+
+        const incomingOrders = Array.isArray(data.recentOrders) ? data.recentOrders : [];
+        const incomingOrderIds = new Set(incomingOrders.map(o => o && o.id).filter(Boolean));
+        const incomingActiveIds = new Set(incomingOrders.filter(o => o && o.status === 'Active').map(o => o.id));
+        const storeFilter = currentStore === 'All' ? null : getPOSStore();
+
+        const newlyArrivedQrOrders = [];
+        if (incomingOrders.length > 0 || (Array.isArray(posOrders) && posOrders.length > 0)) {
+            const existingOrderMap = new Map((posOrders || []).map(o => [o.id, o]));
+            let needsFullSyncReconcile = false;
+
+            // Reconcile previously Active local orders that may have settled externally
+            (posOrders || []).forEach(ord => {
+                if (ord && ord.status === 'Active' && (!storeFilter || ord.store === storeFilter)) {
+                    if (!incomingOrderIds.has(ord.id)) {
+                        needsFullSyncReconcile = true;
+                    } else if (!incomingActiveIds.has(ord.id)) {
+                        // Will be overwritten cleanly by incomingOrders below
+                    }
+                }
+            });
+
+            incomingOrders.forEach(srvOrd => {
+                if (!srvOrd || !srvOrd.id) return;
+                const prev = existingOrderMap.get(srvOrd.id);
+                if (srvOrd.source === 'qr' && srvOrd.status === 'Active') {
+                    if (_livePulseBaselineReady && !_knownQrOrderIds.has(srvOrd.id)) {
+                        newlyArrivedQrOrders.push(srvOrd);
+                    }
+                    _knownQrOrderIds.add(srvOrd.id);
+                }
+                if (prev) {
+                    Object.assign(prev, srvOrd);
+                } else {
+                    existingOrderMap.set(srvOrd.id, srvOrd);
+                }
+            });
+
+            // Keep newly added orders at top ahead of older history
+            const freshPrepends = incomingOrders.filter(o => o && o.id && !(posOrders || []).some(ex => ex.id === o.id));
+            if (freshPrepends.length > 0 || (posOrders || []).length !== existingOrderMap.size) {
+                posOrders = [
+                    ...freshPrepends,
+                    ...(posOrders || []).filter(o => !freshPrepends.some(f => f.id === o.id))
+                ];
+            }
+
+            if (needsFullSyncReconcile) {
+                setTimeout(() => { syncStateFromServer(true); }, 100);
+            }
+        }
+
+        const incomingItems = Array.isArray(data.recentOrderItems) ? data.recentOrderItems : [];
+        if (incomingItems.length > 0) {
+            const itemMap = new Map((posOrderItems || []).map(it => [it.id, it]));
+            incomingItems.forEach(it => {
+                if (!it || !it.id) return;
+                itemMap.set(it.id, it);
+            });
+            posOrderItems = Array.from(itemMap.values());
+        }
+
+        const incomingKds = Array.isArray(data.activeKitchenOrders) ? data.activeKitchenOrders : [];
+        if (incomingKds.length > 0 || (Array.isArray(posKitchenOrders) && posKitchenOrders.length > 0)) {
+            const kdsMap = new Map((posKitchenOrders || []).map(k => [k.id, k]));
+            incomingKds.forEach(k => {
+                if (!k || !k.id) return;
+                kdsMap.set(k.id, k);
+            });
+            posKitchenOrders = Array.from(kdsMap.values());
+        }
+
+        if (Array.isArray(data.qrCustomers) && data.qrCustomers.length > 0) {
+            const custMap = new Map((posCustomers || []).map(c => [c.id, c]));
+            data.qrCustomers.forEach(c => {
+                if (c && c.id) custMap.set(c.id, { ...(custMap.get(c.id) || {}), ...c });
+            });
+            posCustomers = Array.from(custMap.values());
+        }
+
+        // Update token UI & table badges immediately
+        try {
+            const nextDaily = getNextDailyToken();
+            if (nextDaily > posNextToken) {
+                posNextToken = nextDaily;
+                localStorage.setItem("pos_next_token", posNextToken.toString());
+                syncTokenUI();
+            }
+        } catch {}
+
+        if (typeof updateOccupiedTablesBadges === 'function') updateOccupiedTablesBadges();
+        if (currentActiveScreen === 'tables' && typeof renderTablesScreen === 'function') {
+            renderTablesScreen();
+        } else if (currentActiveScreen === 'live-sales-stream' && typeof window.renderLiveSalesStream === 'function') {
+            window.renderLiveSalesStream();
+        } else if (currentActiveScreen === 'kitchen-kds' && typeof renderKitchenKdsScreen === 'function') {
+            renderKitchenKdsScreen();
+        } else if (currentActiveScreen === 'billing' && typeof renderTableFloorPlan === 'function') {
+            renderTableFloorPlan();
+        } else if (currentActiveScreen === 'dashboard' && typeof renderDashboard === 'function') {
+            renderDashboard();
+        }
+
+        if (typeof evaluateClientReservationAlerts === 'function') {
+            evaluateClientReservationAlerts();
+        }
+
+        if (Array.isArray(data.notifications) && typeof applyServerNotifications === 'function') {
+            applyServerNotifications(data.notifications);
+        }
+
+        // Fallback alert + sound if an active QR order arrived before notification row triggered
+        newlyArrivedQrOrders.forEach(ord => {
+            const notifKey = `notif-qr-${ord.id}`;
+            if (!_toastedServerNotifIds.has(notifKey)) {
+                _toastedServerNotifIds.add(notifKey);
+                if (typeof showToast === 'function') {
+                    showToast(`New QR Order (${ord.tableName || 'Table'}): ${ord.customerName || 'Guest'} • ₹${Number(ord.grandTotal || 0).toFixed(2)}`, 'qr');
+                }
+                if (typeof playNewQrOrderSound === 'function') {
+                    playNewQrOrderSound(notifKey);
+                }
+            }
+        });
+
+        _livePulseBaselineReady = true;
+    }
+
+    async function pollPosLivePulse(force = false) {
+        if (!window._cwAuthenticated) return null;
+        if (_livePulseInFlight) return _livePulseInFlight;
+        _livePulseInFlight = (async () => {
+            try {
+                const knownParam = (!force && window._lastLivePulseVersion)
+                    ? `&knownVersion=${encodeURIComponent(window._lastLivePulseVersion)}`
+                    : '';
+                const res = await fetch(`${API_BASE}/api/pos/live-pulse?_t=${Date.now()}${knownParam}`);
+                if (!res.ok) return null;
+                const data = await res.json().catch(() => null);
+                if (!data) return null;
+                if (data.unchanged) {
+                    if (data.version) window._lastLivePulseVersion = data.version;
+                    if (!_livePulseBaselineReady && Array.isArray(posOrders)) {
+                        posOrders.forEach(o => { if (o && o.source === 'qr' && o.status === 'Active') _knownQrOrderIds.add(o.id); });
+                        _livePulseBaselineReady = true;
+                    }
+                    return data;
+                }
+                applyLivePulsePayload(data);
+                return data;
+            } catch {
+                return null;
+            } finally {
+                _livePulseInFlight = null;
+            }
+        })();
+        return _livePulseInFlight;
+    }
+    window.pollPosLivePulse = pollPosLivePulse;
+
+    // Fast 2-second Live POS Pulse (tables, QR orders, KDS & sound alerts) while tab is visible
+    setInterval(() => {
+        if (window._cwAuthenticated && document.visibilityState !== 'hidden') {
+            pollPosLivePulse(false);
+        }
+    }, 2000);
+
+    // Slow 30-second background full-state refresh for secondary analytics/inventory/recipes tabs
     setInterval(() => {
         if (window._cwAuthenticated && document.visibilityState !== 'hidden') {
             syncStateFromServer(false);
-            if (typeof syncPosNotifications === "function") syncPosNotifications();
         }
-    }, 20000);
+    }, 30000);
+
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && window._cwAuthenticated) {
+            pollPosLivePulse(true);
+        }
+    });
+    window.addEventListener("focus", () => {
+        if (window._cwAuthenticated) {
+            pollPosLivePulse(false);
+        }
+    });
 
     // 15-second Table Reservation Alert watcher (ensures 15-minute prior notice never waits)
     setInterval(() => {
@@ -8457,54 +8656,91 @@ function initApp() {
 
     const _renderedServerNotifIds = new Set();
     const _toastedServerNotifIds = new Set();
+    let _notifBaselineReady = false;
 
-    async function syncPosNotifications() {
-        if (!window._cwAuthenticated) return;
-        const allowedRoles = ["owner", "super_admin", "manager", "branch_manager", "sm", "bm", "cashier", "staff", "crew"];
-        const rKey = String((currentUser && (currentUser.normalizedRole || currentUser.roleKey)) || currentRole || "").toLowerCase();
-        if (!allowedRoles.some((r) => rKey.includes(r))) return;
-        try {
-            const res = await fetch(`${API_BASE}/api/pos/notifications?_t=${Date.now()}`);
-            if (!res.ok) return;
-            const items = await res.json().catch(() => []);
-            if (!Array.isArray(items)) return;
+    function applyServerNotifications(items) {
+        if (!Array.isArray(items)) return;
 
-            const unreadCount = items.filter((n) => !n.isRead).length;
-            const notifBadge = document.getElementById("navNotifBadge") || document.querySelector(".header-btn-badge");
-            if (notifBadge) {
-                notifBadge.textContent = String(unreadCount);
-                notifBadge.style.display = unreadCount > 0 ? "inline-flex" : "none";
+        const unreadCount = items.filter((n) => !n.isRead).length;
+        const notifBadge = document.getElementById("navNotifBadge") || document.querySelector(".header-btn-badge");
+        if (notifBadge) {
+            notifBadge.textContent = String(unreadCount);
+            notifBadge.style.display = unreadCount > 0 ? "inline-flex" : "none";
+        }
+
+        const drawerBody = document.getElementById("drawerNotificationsList") || document.querySelector("#notificationDrawer .drawer-body");
+        items.slice().reverse().forEach((n) => {
+            if (!n || !n.id) return;
+            const titleStr = String(n.title || "Notification");
+            const titleLower = titleStr.toLowerCase();
+            const isResv = titleLower.includes("reservation");
+            const isQrOrder = String(n.id || "").startsWith("notif-qr-") || titleLower.includes("qr order");
+
+            if (!_renderedServerNotifIds.has(n.id) && drawerBody) {
+                _renderedServerNotifIds.add(n.id);
+                const safeId = escapeHTML(String(n.id));
+                const borderColor = isResv ? "#f59e0b" : (isQrOrder ? "#0284c7" : "#10b981");
+                const tagHtml = isQrOrder
+                    ? `<span style="background:#0284c7; color:#fff; padding:1px 6px; border-radius:999px; font-size:0.64rem; font-weight:800; margin-left:6px;">QR ORDER</span>`
+                    : "";
+                const timeLabel = n.timestamp
+                    ? new Date(n.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                    : "Now";
+                const cardHtml = `
+                    <div class="notification-card server-notif-card" id="srv-${safeId}" style="border-left: 4px solid ${borderColor}; margin-bottom: 12px; padding: 12px 14px; background: rgba(255,255,255,0.04); border-radius: 8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom: 4px; gap: 8px;">
+                            <strong style="font-size:0.85rem; color:var(--text-primary);">${escapeHTML(titleStr)}${tagHtml}</strong>
+                            <span style="font-size:0.7rem; color:var(--text-tertiary); white-space:nowrap;">${escapeHTML(timeLabel)}</span>
+                        </div>
+                        <p style="font-size:0.8rem; color:var(--text-secondary); margin: 4px 0 6px 0; line-height: 1.4;">${escapeHTML(String(n.message || ""))}</p>
+                    </div>
+                `;
+                drawerBody.insertAdjacentHTML("afterbegin", cardHtml);
             }
 
-            const drawerBody = document.getElementById("drawerNotificationsList") || document.querySelector("#notificationDrawer .drawer-body");
-            items.slice().reverse().forEach((n) => {
-                if (!n || !n.id) return;
-                if (!_renderedServerNotifIds.has(n.id) && drawerBody) {
-                    _renderedServerNotifIds.add(n.id);
-                    const safeId = escapeHTML(String(n.id));
-                    const isResv = String(n.title || "").toLowerCase().includes("reservation");
-                    const borderColor = isResv ? "#f59e0b" : "#10b981";
-                    const timeLabel = n.timestamp
-                        ? new Date(n.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-                        : "Now";
-                    const cardHtml = `
-                        <div class="notification-card server-notif-card" id="srv-${safeId}" style="border-left: 4px solid ${borderColor}; margin-bottom: 12px; padding: 12px 14px; background: rgba(255,255,255,0.04); border-radius: 8px;">
-                            <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom: 4px; gap: 8px;">
-                                <strong style="font-size:0.85rem; color:var(--text-primary);">${escapeHTML(String(n.title || "Notification"))}</strong>
-                                <span style="font-size:0.7rem; color:var(--text-tertiary); white-space:nowrap;">${escapeHTML(timeLabel)}</span>
-                            </div>
-                            <p style="font-size:0.8rem; color:var(--text-secondary); margin: 4px 0 6px 0; line-height: 1.4;">${escapeHTML(String(n.message || ""))}</p>
-                        </div>
-                    `;
-                    drawerBody.insertAdjacentHTML("afterbegin", cardHtml);
-                }
-                if (!n.isRead && !_toastedServerNotifIds.has(n.id) && String(n.title || "").toLowerCase().includes("reservation")) {
+            if (!n.isRead && !_toastedServerNotifIds.has(n.id)) {
+                if (isQrOrder) {
+                    const tsMs = n.timestamp ? Date.parse(n.timestamp) : NaN;
+                    const isFreshAtBoot = Number.isFinite(tsMs) && (Date.now() - tsMs) <= 90000;
+                    _toastedServerNotifIds.add(n.id);
+                    const ordId = String(n.id).replace(/^notif-qr-/, "");
+                    if (ordId) _knownQrOrderIds.add(ordId);
+                    if (_notifBaselineReady || isFreshAtBoot) {
+                        if (typeof showToast === "function") {
+                            showToast(`🔔 ${titleStr}: ${n.message}`, "qr");
+                        }
+                        if (typeof playNewQrOrderSound === "function") {
+                            playNewQrOrderSound(n.id);
+                        }
+                        if (typeof window.Notification === "function" && window.Notification.permission === "granted") {
+                            try {
+                                new window.Notification(titleStr, { body: String(n.message || ""), tag: n.id });
+                            } catch {}
+                        }
+                    }
+                } else if (isResv) {
                     _toastedServerNotifIds.add(n.id);
                     if (typeof showToast === "function") {
                         showToast(`${n.title}: ${n.message}`, "warning");
                     }
                 }
-            });
+            }
+        });
+
+        _notifBaselineReady = true;
+    }
+
+    async function syncPosNotifications() {
+        if (!window._cwAuthenticated) return;
+        const allowedRoles = ["owner", "super_admin", "manager", "branch_manager", "sm", "bm", "cashier", "staff", "crew"];
+        const rKey = String((currentUser && (currentUser.normalizedRole || currentUser.roleKey)) || currentRole || "").toLowerCase();
+        const hasNotifPerm = Array.isArray(currentEffectivePermissions) && (currentEffectivePermissions.includes("order:read") || currentEffectivePermissions.includes("table:read"));
+        if (!hasNotifPerm && !allowedRoles.some((r) => rKey.includes(r))) return;
+        try {
+            const res = await fetch(`${API_BASE}/api/pos/notifications?_t=${Date.now()}`);
+            if (!res.ok) return;
+            const items = await res.json().catch(() => []);
+            applyServerNotifications(items);
         } catch (err) {
             console.warn("Notification sync error:", err && err.message ? err.message : err);
         }
@@ -8708,8 +8944,8 @@ function initApp() {
         syncPageTitleAndUrl(screenId, navOptions.historyMode || "replace");
         
         renderAllLists();
-        if (screenId === 'live-sales-stream' || screenId === 'tables') {
-            syncStateFromServer(true);
+        if (screenId === 'live-sales-stream' || screenId === 'tables' || screenId === 'kitchen-kds' || screenId === 'billing') {
+            pollPosLivePulse(true);
         }
     }
     window.navigateToScreen = navigateToScreen;
@@ -12104,9 +12340,17 @@ function initApp() {
             socket.on('order_placed', (data) => {
                 window.dispatchEvent(new CustomEvent('bk_order_placed', { detail: data }));
                 if (data && data.source === 'qr') {
-                    showToast(`New QR Order (${data.tableName || 'Table'}): ${data.customerName || 'Guest'} • ₹${Number(data.grandTotal || 0).toFixed(0)}`, 'success');
-                    playReservationReminderBeep();
-                    syncStateFromServer(true);
+                    const ordId = String(data.id || '');
+                    const dedupeKey = ordId ? `notif-qr-${ordId}` : `notif-qr-${Date.now()}`;
+                    if (ordId) {
+                        _knownQrOrderIds.add(ordId);
+                        _toastedServerNotifIds.add(dedupeKey);
+                    }
+                    showToast(`🔔 New QR Order (${data.tableName || 'Table'}): ${data.customerName || 'Guest'} • ₹${Number(data.grandTotal || 0).toFixed(0)}`, 'qr');
+                    if (typeof playNewQrOrderSound === 'function') {
+                        playNewQrOrderSound(dedupeKey);
+                    }
+                    pollPosLivePulse(true);
                     syncPosNotifications();
                 }
             });
@@ -12185,10 +12429,12 @@ function initApp() {
         if (!toast) {
             toast = document.createElement("div");
             toast.id = "posToast";
-            toast.style.cssText = "position:fixed; bottom:20px; right:20px; background:var(--accent-green); color:#fff; padding:12px 24px; border-radius:8px; z-index:99999; box-shadow:var(--shadow-lg); font-size:0.85rem; font-weight:700; transition:all 0.3s cubic-bezier(0.16, 1, 0.3, 1); opacity:0; pointer-events:none; transform:translateY(10px); max-width:440px;";
+            toast.style.cssText = "position:fixed; bottom:20px; right:20px; background:#059669; color:#fff; padding:12px 24px; border-radius:10px; z-index:99999; box-shadow:0 12px 32px rgba(15,23,42,0.28); font-size:0.86rem; font-weight:700; transition:all 0.3s cubic-bezier(0.16, 1, 0.3, 1); opacity:0; pointer-events:none; transform:translateY(10px); max-width:460px;";
             document.body.appendChild(toast);
         }
-        toast.style.background = variant === 'warning' ? '#d97706' : (variant === 'error' ? '#dc2626' : 'var(--accent-green)');
+        toast.style.background = variant === 'warning'
+            ? '#d97706'
+            : (variant === 'error' ? '#dc2626' : (variant === 'qr' ? '#0284c7' : 'var(--success, #059669)'));
         toast.textContent = msg;
         toast.style.opacity = "1";
         toast.style.transform = "translateY(0)";
@@ -12196,7 +12442,7 @@ function initApp() {
         _posToastTimer = setTimeout(() => { 
             toast.style.opacity = "0"; 
             toast.style.transform = "translateY(10px)";
-        }, variant === 'warning' ? 7000 : 4000);
+        }, (variant === 'warning' || variant === 'qr') ? 8000 : 4000);
     }
 
     function renderCustomerDropdown() {
@@ -12874,24 +13120,99 @@ function initApp() {
         return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
     }
 
-    function playReservationReminderBeep() {
+    const _announcedQrSoundKeys = new Set();
+
+    function getSharedPosAudioContext() {
         try {
             const Ctx = window.AudioContext || window.webkitAudioContext;
-            if (!Ctx) return;
-            const ctx = new Ctx();
+            if (!Ctx) return null;
+            if (!window._cwAudioCtx || window._cwAudioCtx.state === 'closed') {
+                window._cwAudioCtx = new Ctx();
+            }
+            if (window._cwAudioCtx.state === 'suspended' && typeof window._cwAudioCtx.resume === 'function') {
+                window._cwAudioCtx.resume().catch(() => {});
+            }
+            return window._cwAudioCtx;
+        } catch {
+            return null;
+        }
+    }
+
+    function unlockPosAudio() {
+        const ctx = getSharedPosAudioContext();
+        if (!ctx || window._cwAudioUnlocked) return;
+        try {
+            if (ctx.state === 'running') {
+                window._cwAudioUnlocked = true;
+            } else if (typeof ctx.resume === 'function') {
+                ctx.resume().then(() => { window._cwAudioUnlocked = true; }).catch(() => {});
+            }
+        } catch {}
+    }
+    ['pointerdown', 'keydown', 'touchstart', 'click'].forEach((evName) => {
+        window.addEventListener(evName, unlockPosAudio, { passive: true, capture: true });
+    });
+
+    function playReservationReminderBeep() {
+        try {
+            const ctx = getSharedPosAudioContext();
+            if (!ctx) return;
             const osc = ctx.createOscillator();
             const gain = ctx.createGain();
             osc.type = 'sine';
             osc.frequency.setValueAtTime(880, ctx.currentTime);
-            gain.gain.setValueAtTime(0.06, ctx.currentTime);
+            gain.gain.setValueAtTime(0.08, ctx.currentTime);
             gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
             osc.connect(gain);
             gain.connect(ctx.destination);
             osc.start();
             osc.stop(ctx.currentTime + 0.36);
-            setTimeout(() => { try { ctx.close(); } catch {} }, 450);
         } catch {}
     }
+
+    function playNewQrOrderSound(dedupeKey = null) {
+        if (dedupeKey) {
+            if (_announcedQrSoundKeys.has(dedupeKey)) return false;
+            if (_announcedQrSoundKeys.size > 500) _announcedQrSoundKeys.clear();
+            _announcedQrSoundKeys.add(dedupeKey);
+        }
+        window._cwQrSoundCount = (window._cwQrSoundCount || 0) + 1;
+        window._cwLastQrSoundAt = Date.now();
+        try {
+            const ctx = getSharedPosAudioContext();
+            if (!ctx) return true;
+            const playChimeBurst = (offsetSec) => {
+                const notes = [1046.5, 1318.5, 1568.0]; // C6 -> E6 -> G6 bright restaurant bell triad
+                notes.forEach((freq, idx) => {
+                    const start = ctx.currentTime + offsetSec + idx * 0.085;
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = idx === 2 ? 'triangle' : 'sine';
+                    osc.frequency.setValueAtTime(freq, start);
+                    gain.gain.setValueAtTime(0.001, start);
+                    gain.gain.linearRampToValueAtTime(0.16, start + 0.015);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.36);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(start);
+                    osc.stop(start + 0.38);
+                });
+            };
+            const scheduleNotes = () => {
+                playChimeBurst(0);
+                playChimeBurst(0.32);
+            };
+            if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+                ctx.resume().then(scheduleNotes).catch(scheduleNotes);
+            } else {
+                scheduleNotes();
+            }
+            return true;
+        } catch {
+            return true;
+        }
+    }
+    window.playQrOrderNotificationSound = playNewQrOrderSound;
 
     function getDueReservationsList() {
         const nowMs = Date.now();
@@ -18583,7 +18904,9 @@ function initApp() {
                 window.initProcurementModule();
             }
             ensureSocketConnected();
-            syncStateFromServer(true);
+            syncStateFromServer(true).then(() => {
+                pollPosLivePulse(false);
+            });
             syncPosNotifications();
             return true;
         })();
