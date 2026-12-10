@@ -597,35 +597,50 @@ async function run() {
       const t4 = listEx.json.tokens.find((t) => t.tableName === 'Table 4');
       assert.ok(t4 && t4.qrPath);
 
-      // 1. Simulate leaving tab (wipe sessionStorage cleanly) and re-entering Table 4 QR menu BEFORE Final Bill
+      // 1a. Reopen Table 4 QR after closing tab (empty sessionStorage, localStorage intact)
       await cdp.eval('sessionStorage.clear(); true;');
       await cdp.send('Page.navigate', { url: 'about:blank' });
       await delay(150);
       await cdp.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 892, deviceScaleFactor: 2, mobile: true });
       await cdp.send('Page.navigate', { url: `${baseUrl}${t4.qrPath}` });
-      await cdp.waitFor(() => Boolean(document.getElementById('btnOpenActiveSessionBar')) && Boolean(document.getElementById('btnOpenOrderTracker')));
+      await cdp.waitFor(() => Boolean(document.getElementById('qrOrderedItemsCard')) && Boolean(document.getElementById('btnOpenOrderTracker')));
 
-      const activeBarText = await cdp.eval(`document.getElementById('btnOpenActiveSessionBar')?.textContent || ''`);
-      assert.ok(activeBarText.includes('Active Table Order'), `Expected active table session bar, got: ${activeBarText}`);
+      const orderedCardText = await cdp.eval(`document.getElementById('qrOrderedItemsCard')?.textContent || ''`);
+      assert.ok(orderedCardText.includes('Ordered Items on Table 4'), `Expected visible ordered items card, got: ${orderedCardText}`);
+      assert.ok(orderedCardText.includes('Running Table Total'), 'Ordered items card must show running total');
 
-      // Open tracker and verify Devika Nair's order + Running Table Total persisted across tab leave/re-entry
+      // Verify /api/public/qr/menu returns PII-free activeTableOrders (no phone or guest name leaked)
+      const menuCheck = await httpReq(baseUrl, `/api/public/qr/menu?t=${encodeURIComponent(t4.token)}`);
+      assert.strictEqual(menuCheck.status, 200);
+      assert.ok(Array.isArray(menuCheck.json.activeTableOrders) && menuCheck.json.activeTableOrders.length >= 1);
+      assert.strictEqual(menuCheck.raw.includes('9876543219'), false, 'Public menu API must NOT leak customer phone PII');
+      assert.strictEqual(menuCheck.raw.includes('Devika Nair'), false, 'Public menu API must NOT leak customer name PII');
+
+      // 1b. Reopen in completely fresh scanner WebView / empty localStorage + empty sessionStorage -> ordered items STILL shown!
+      await cdp.eval('sessionStorage.clear(); localStorage.clear(); true;');
+      await cdp.send('Page.navigate', { url: 'about:blank' });
+      await delay(150);
+      await cdp.send('Page.navigate', { url: `${baseUrl}${t4.qrPath}` });
+      await cdp.waitFor(() => Boolean(document.getElementById('qrOrderedItemsCard')) && Boolean(document.getElementById('btnOpenOrderTracker')));
+
+      const freshViewItemsText = await cdp.eval(`document.getElementById('qrOrderedItemsCard')?.textContent || ''`);
+      assert.ok(freshViewItemsText.includes('Ordered Items on Table 4') && (freshViewItemsText.includes('Pending') || freshViewItemsText.includes('Preparing')), 'Fresh reopen must show ordered items & kitchen status');
+
+      // Open tracker modal from button and verify items visible
       await cdp.eval(`document.getElementById('btnOpenActiveSessionBar').click(); true;`);
       await cdp.waitFor(() => {
         const txt = document.getElementById('qrTrackerBackdrop')?.textContent || '';
-        return txt.includes('Devika Nair') && txt.includes('Running Table Total');
+        return txt.includes('Running Table Total') && txt.includes('Pending');
       });
 
-      // 2. Finalize Table 4 bill on POS -> verify open QR tracker flips to "Final Bill Settled"
+      // 2. Finalize Table 4 bill on POS -> verify activeTableOrders clears cleanly
       const finRes = await httpReq(baseUrl, '/api/pos/tables/finalize', {
         method: 'POST',
         body: { tableName: 'Table 4', store: 'ADIT CAMPUS', paymentMethod: 'Cash' }
       });
       assert.strictEqual(finRes.status, 200, `Table 4 finalize failed: ${finRes.raw}`);
 
-      await cdp.waitFor(() => {
-        const txt = document.getElementById('qrTrackerBackdrop')?.textContent || '';
-        return txt.includes('Final Bill Settled') && Boolean(document.getElementById('btnQrStartFreshSession'));
-      }, 8000);
+      await cdp.waitFor(() => !document.getElementById('qrOrderedItemsCard'), 8000);
 
       // 3. Re-enter Table 4 QR after Final Bill settled -> old order must be cleared automatically
       await cdp.eval('sessionStorage.clear(); true;');
@@ -634,15 +649,17 @@ async function run() {
       await delay(300);
 
       const postBillState = await cdp.eval(`(() => ({
+        hasOrderedCard: Boolean(document.getElementById('qrOrderedItemsCard')),
         hasTrackerBtn: Boolean(document.getElementById('btnOpenOrderTracker')),
         hasActiveBar: Boolean(document.getElementById('btnOpenActiveSessionBar')),
         storedVal: localStorage.getItem('cw_qr_orders_' + ${JSON.stringify(t4.token)})
       }))()`);
+      assert.strictEqual(postBillState.hasOrderedCard, false, 'Ordered items card must clear after Final Bill');
       assert.strictEqual(postBillState.hasTrackerBtn, false, 'Orders button must clear after Final Bill');
       assert.strictEqual(postBillState.hasActiveBar, false, 'Active session bar must clear after Final Bill');
       assert.strictEqual(postBillState.storedVal, null, 'Persistent localStorage session must clear after Final Bill');
 
-      return 'Re-entering /menu with cleared sessionStorage restored Active Table 4 order -> POS Final Bill flipped live view to Final Bill Settled -> next visit started clean';
+      return 'Re-opening /menu (empty sessionStorage AND empty localStorage) displayed #qrOrderedItemsCard with PII-free items -> cleared automatically after POS Final Bill';
     });
 
     await record('QR-05', 'QR Abuse, Rate-Limit, Privacy Headers, Bundle & Audit Hardening', 'Blocks >32KB QR payloads (413), blocks cross-site CSRF (403), throttles IP & per-table KOT floods (429), audits snoop/invalid tokens, sets noindex/no-referrer headers, and exposes zero staff routes in QR bundle', async () => {

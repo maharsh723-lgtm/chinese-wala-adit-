@@ -240,6 +240,64 @@ body.qr-menu-body {
   white-space: nowrap;
 }
 
+.qr-ordered-card {
+  margin: 12px 14px 4px;
+  background: #ffffff;
+  border: 1.5px solid #fed7aa;
+  border-radius: 16px;
+  padding: 13px 14px;
+  box-shadow: 0 6px 20px rgba(124, 45, 18, 0.08);
+}
+
+.qr-ordered-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px dashed var(--qr-border);
+}
+
+.qr-ordered-title {
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: #7c2d12;
+}
+
+.qr-ordered-sub {
+  font-size: 0.72rem;
+  color: var(--qr-muted);
+  margin-top: 2px;
+}
+
+.qr-ordered-items {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.qr-ordered-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.83rem;
+}
+
+.qr-ordered-foot {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--qr-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: var(--qr-text);
+}
+
 /* === Sticky Search & Category Navigation === */
 .qr-controls-sticky {
   position: sticky;

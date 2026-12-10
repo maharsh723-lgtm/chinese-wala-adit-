@@ -108,6 +108,7 @@ export function initQrMenuPage() {
     orderNotes: '',
     pendingIdemKey: null,
     trackedOrders: [], // [{ id, orderViewToken, summary }]
+    tableActiveOrders: [], // PII-free active orders fetched from server for this table
     toastMsg: '',
     toastTimer: null,
     pollTimer: null
@@ -298,69 +299,108 @@ export function initQrMenuPage() {
     }
   }
 
+  function getDisplayOrders() {
+    const byId = new Map();
+    for (const entry of state.trackedOrders || []) {
+      if (entry && entry.id && entry.summary) {
+        byId.set(String(entry.id), { id: entry.id, summary: entry.summary, isSharedTableOrder: false });
+      }
+    }
+    for (const tOrd of state.tableActiveOrders || []) {
+      if (tOrd && tOrd.id && !byId.has(String(tOrd.id))) {
+        byId.set(String(tOrd.id), { id: tOrd.id, summary: tOrd, isSharedTableOrder: true });
+      }
+    }
+    return Array.from(byId.values());
+  }
+
   async function refreshTrackedOrders({ isInitialBoot = false } = {}) {
-    if (!tableToken || state.trackedOrders.length === 0) return;
+    if (!tableToken) return;
+    if (state.trackedOrders.length === 0 && state.tableActiveOrders.length === 0) return;
+
     let changed = false;
     let networkError = false;
     let sawNewlySettled = false;
     const hadAnyOnBoot = isInitialBoot && state.trackedOrders.length > 0;
 
-    await Promise.all(
-      state.trackedOrders.map(async (entry) => {
-        try {
-          const url = `${API_BASE}/api/public/qr/orders/${encodeURIComponent(entry.id)}?t=${encodeURIComponent(tableToken)}&ot=${encodeURIComponent(entry.orderViewToken)}&_ts=${Date.now()}`;
-          const res = await fetch(url);
-          if (res.ok) {
-            const data = await res.json();
-            if (data && data.order) {
-              const prevStatus = entry.summary && entry.summary.status;
-              if (prevStatus === 'Active' && data.order.status === 'Completed') {
-                sawNewlySettled = true;
+    if (state.trackedOrders.length > 0) {
+      await Promise.all(
+        state.trackedOrders.map(async (entry) => {
+          try {
+            const url = `${API_BASE}/api/public/qr/orders/${encodeURIComponent(entry.id)}?t=${encodeURIComponent(tableToken)}&ot=${encodeURIComponent(entry.orderViewToken)}&_ts=${Date.now()}`;
+            const res = await fetch(url);
+            if (res.ok) {
+              const data = await res.json();
+              if (data && data.order) {
+                const prevStatus = entry.summary && entry.summary.status;
+                if (prevStatus === 'Active' && data.order.status === 'Completed') {
+                  sawNewlySettled = true;
+                }
+                entry.summary = data.order;
+                entry._missingOnServer = false;
+                changed = true;
               }
-              entry.summary = data.order;
-              entry._missingOnServer = false;
+            } else if (res.status === 404 || res.status === 403) {
+              entry._missingOnServer = true;
               changed = true;
             }
-          } else if (res.status === 404 || res.status === 403) {
-            entry._missingOnServer = true;
-            changed = true;
+          } catch {
+            networkError = true;
           }
-        } catch {
-          networkError = true;
-        }
-      })
-    );
+        })
+      );
 
-    if (!networkError) {
-      state.trackedOrders = state.trackedOrders.filter((e) => !e._missingOnServer);
-    }
+      if (!networkError) {
+        state.trackedOrders = state.trackedOrders.filter((e) => !e._missingOnServer);
+      }
 
-    const activeOrders = state.trackedOrders.filter((o) => o && o.summary && o.summary.status === 'Active');
-    const completedOrders = state.trackedOrders.filter((o) => o && o.summary && o.summary.status === 'Completed');
+      const activeOrders = state.trackedOrders.filter((o) => o && o.summary && o.summary.status === 'Active');
+      const completedOrders = state.trackedOrders.filter((o) => o && o.summary && o.summary.status === 'Completed');
 
-    if (activeOrders.length > 0) {
-      state.sessionSettled = false;
-      persistTrackedOrders();
-    } else if (!networkError) {
-      // Final Bill came out (or orders were voided/deleted): close persistent table session
-      clearPersistentTableSession();
-      if (isInitialBoot) {
-        state.trackedOrders = [];
+      if (activeOrders.length > 0) {
         state.sessionSettled = false;
-        changed = true;
-        if (hadAnyOnBoot && completedOrders.length > 0) {
-          showToast('Previous Final Bill was settled. Starting a fresh table session.');
-        }
-      } else if (state.trackedOrders.length > 0) {
-        state.sessionSettled = true;
-        if (sawNewlySettled) {
-          showToast('Final Bill settled! Thank you for dining with us.');
+        persistTrackedOrders();
+      } else if (!networkError) {
+        clearPersistentTableSession();
+        state.tableActiveOrders = [];
+        if (isInitialBoot) {
+          state.trackedOrders = [];
+          state.sessionSettled = false;
+          changed = true;
+          if (hadAnyOnBoot && completedOrders.length > 0) {
+            showToast('Previous Final Bill was settled. Starting a fresh table session.');
+          }
+        } else if (state.trackedOrders.length > 0) {
+          state.sessionSettled = true;
+          if (sawNewlySettled) {
+            showToast('Final Bill settled! Thank you for dining with us.');
+          }
         }
       }
+    } else if (!isInitialBoot && state.tableActiveOrders.length > 0) {
+      try {
+        const mRes = await fetch(`${API_BASE}/api/public/qr/menu?t=${encodeURIComponent(tableToken)}&_ts=${Date.now()}`);
+        if (mRes.ok) {
+          const mData = await mRes.json().catch(() => null);
+          if (mData && mData.valid) {
+            const nextList = Array.isArray(mData.activeTableOrders) ? mData.activeTableOrders : [];
+            const prevSig = JSON.stringify(state.tableActiveOrders.map((o) => `${o.id}:${o.status}:${o.kitchenStatus}:${o.grandTotal}`));
+            const nextSig = JSON.stringify(nextList.map((o) => `${o.id}:${o.status}:${o.kitchenStatus}:${o.grandTotal}`));
+            if (prevSig !== nextSig) {
+              state.tableActiveOrders = nextList;
+              changed = true;
+              if (nextList.length === 0) {
+                showToast('Final Bill settled! Thank you for dining with us.');
+              }
+            }
+          }
+        }
+      } catch {}
     }
 
     if (changed) {
       renderHero();
+      if (typeof renderOrderedItemsSummary === 'function') renderOrderedItemsSummary();
       if (state.trackerOpen) renderModals();
     }
   }
@@ -441,6 +481,7 @@ export function initQrMenuPage() {
 
       for (const pid of placedItems) syncProductAndDockUi(pid);
       renderHero();
+      renderOrderedItemsSummary();
       showToast(`${data.order.kotNumber || 'Order'} sent to kitchen!`);
     } catch (err) {
       state.submitError = (err && err.message) || 'Could not submit order.';
@@ -454,6 +495,7 @@ export function initQrMenuPage() {
     if (document.getElementById('qrHeroSlot')) return;
     root.innerHTML = `
       <div id="qrHeroSlot"></div>
+      <div id="qrOrderedItemsSlot"></div>
       <div id="qrControlsSlot"></div>
       <div id="qrMenuFeedSlot"></div>
       <div id="qrDockSlot"></div>
@@ -466,8 +508,9 @@ export function initQrMenuPage() {
     const slot = document.getElementById('qrHeroSlot');
     const menu = state.menu;
     if (!slot || !menu) return;
-    const trackedCount = state.trackedOrders.length;
-    const activeOrders = state.trackedOrders.filter((o) => o && o.summary && o.summary.status === 'Active');
+    const displayOrders = getDisplayOrders();
+    const trackedCount = displayOrders.length;
+    const activeOrders = displayOrders.filter((o) => o && o.summary && o.summary.status === 'Active');
     const activeTotal = activeOrders.reduce((acc, o) => acc + (Number(o.summary && o.summary.grandTotal) || 0), 0);
     const latestActive = activeOrders[0] && activeOrders[0].summary ? activeOrders[0].summary : null;
 
@@ -518,6 +561,63 @@ export function initQrMenuPage() {
         </div>
         ${sessionBarHtml}
       </header>
+    `;
+  }
+
+  function renderOrderedItemsSummary() {
+    const slot = document.getElementById('qrOrderedItemsSlot');
+    const menu = state.menu;
+    if (!slot || !menu) return;
+    const displayOrders = getDisplayOrders();
+    const visibleOrders = displayOrders.filter((o) => o && o.summary && (o.summary.status === 'Active' || state.sessionSettled));
+    if (visibleOrders.length === 0) {
+      slot.innerHTML = '';
+      return;
+    }
+
+    const activeTotal = visibleOrders.reduce((acc, o) => {
+      if (o.summary && o.summary.status === 'Active') return acc + (Number(o.summary.grandTotal) || 0);
+      return acc;
+    }, 0);
+    const hasActive = visibleOrders.some((o) => o.summary && o.summary.status === 'Active');
+
+    const rowsHtml = [];
+    for (const entry of visibleOrders) {
+      const ord = entry.summary;
+      const settled = ord.status === 'Completed';
+      const kotLabel = ord.kotNumber || (ord.tokenNumber ? `#${ord.tokenNumber}` : 'Active');
+      const statusLabel = settled ? 'Settled' : (ord.kitchenStatus || 'Pending');
+      for (const it of ord.items || []) {
+        const mods = Array.isArray(it.modifiers) && it.modifiers.length ? ` (+ ${it.modifiers.join(', ')})` : '';
+        rowsHtml.push(`
+          <div class="qr-ordered-item">
+            <div style="min-width:0; flex:1;">
+              <div style="font-weight:700; color:var(--qr-text);">${escapeHtml(it.productName)}${escapeHtml(mods)} &times; ${Number(it.quantity || 1)}</div>
+              <div style="font-size:0.7rem; color:var(--qr-muted);">${escapeHtml(kotLabel)} &bull; ${escapeHtml(statusLabel)}</div>
+            </div>
+            <strong style="font-variant-numeric:tabular-nums;">&#8377;${(Number(it.price || 0) * Number(it.quantity || 1)).toFixed(0)}</strong>
+          </div>
+        `);
+      }
+    }
+
+    slot.innerHTML = `
+      <section class="qr-ordered-card" id="qrOrderedItemsCard" aria-label="Ordered items on your table">
+        <div class="qr-ordered-head">
+          <div>
+            <div class="qr-ordered-title">Ordered Items on ${escapeHtml(menu.tableName)}</div>
+            <div class="qr-ordered-sub">${hasActive ? 'Stays saved here until Final Bill is settled' : 'Final Bill settled for this table'}</div>
+          </div>
+          <button type="button" class="qr-active-session-cta" data-qr-open-ordered="1" style="border:none; cursor:pointer;">Live Status</button>
+        </div>
+        <div class="qr-ordered-items">
+          ${rowsHtml.join('')}
+        </div>
+        <div class="qr-ordered-foot">
+          <span>${hasActive ? 'Running Table Total (Post-Bill)' : 'Settled Table Total'}</span>
+          <span style="font-variant-numeric:tabular-nums; color:#9a3412;">&#8377;${activeTotal.toFixed(2)}</span>
+        </div>
+      </section>
     `;
   }
 
@@ -882,7 +982,8 @@ export function initQrMenuPage() {
       </div>
     ` : '';
 
-    const runningActiveTotal = state.trackedOrders.reduce((acc, entry) => {
+    const displayOrders = getDisplayOrders();
+    const runningActiveTotal = displayOrders.reduce((acc, entry) => {
       const s = entry.summary;
       if (s && s.status === 'Active') return acc + (Number(s.grandTotal) || 0);
       return acc;
@@ -896,8 +997,8 @@ export function initQrMenuPage() {
             <div class="qr-sheet-title">Live Table Orders &bull; ${escapeHtml(menu.tableName)}</div>
             <button type="button" class="qr-close-btn" data-qr-close-tracker="1">&times;</button>
           </div>
-          ${state.trackedOrders.length === 0
-            ? `<div style="text-align:center; padding:24px 0; color:var(--qr-muted);">You haven't placed an order from this phone yet.</div>`
+          ${displayOrders.length === 0
+            ? `<div style="text-align:center; padding:24px 0; color:var(--qr-muted);">You haven't placed an order from this table yet.</div>`
             : `
               <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:14px; padding:12px 14px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center;">
                 <div>
@@ -906,13 +1007,14 @@ export function initQrMenuPage() {
                 </div>
                 <div style="font-size:1.2rem; font-weight:800; color:#9a3412; font-variant-numeric:tabular-nums;">&#8377;${runningActiveTotal.toFixed(2)}</div>
               </div>
-              ${state.trackedOrders.map((entry) => {
+              ${displayOrders.map((entry) => {
                 const ord = entry.summary;
                 if (!ord) return '';
                 const settled = ord.status === 'Completed';
                 const kStat = String(ord.kitchenStatus || 'Pending');
                 const cookingDone = settled || ['In Progress', 'Preparing', 'Ready', 'Served'].includes(kStat);
                 const readyDone = settled || ['Ready', 'Served'].includes(kStat);
+                const guestLabel = ord.customerName ? String(ord.customerName) : `${menu.tableName} Guest`;
                 return `
                   <div class="qr-order-status-card">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
@@ -930,7 +1032,7 @@ export function initQrMenuPage() {
                       <div class="qr-step ${readyDone ? 'complete' : ''}">3. ${settled ? 'Billed' : 'Ready'}</div>
                     </div>
                     <div style="font-size:0.79rem; color:var(--qr-muted); margin-bottom:8px;">
-                      Guest: <strong>${escapeHtml(ord.customerName)}</strong> &bull; ${escapeHtml(ord.time || '')}
+                      Guest: <strong>${escapeHtml(guestLabel)}</strong> &bull; ${escapeHtml(ord.time || '')}
                     </div>
                     ${(ord.items || []).map((it) => `
                       <div style="display:flex; justify-content:space-between; font-size:0.84rem; padding:3px 0;">
@@ -945,7 +1047,7 @@ export function initQrMenuPage() {
                   </div>
                 `;
               }).join('')}
-              ${state.trackedOrders.some((o) => o && o.summary && o.summary.status === 'Active')
+              ${displayOrders.some((o) => o && o.summary && o.summary.status === 'Active')
                 ? `<button type="button" class="qr-primary-btn" data-qr-close-tracker="1">+ Order More Dishes</button>`
                 : `<button type="button" class="qr-primary-btn" id="btnQrStartFreshSession">Start New Table Order</button>`
               }
@@ -1015,6 +1117,7 @@ export function initQrMenuPage() {
 
     ensureShellMounted();
     renderHero();
+    renderOrderedItemsSummary();
     mountControlsOnce();
     renderMenuFeed();
     renderDock();
@@ -1243,7 +1346,7 @@ export function initQrMenuPage() {
       return;
     }
 
-    if (t.closest('#btnOpenOrderTracker') || t.closest('#btnOpenActiveSessionBar')) {
+    if (t.closest('#btnOpenOrderTracker') || t.closest('#btnOpenActiveSessionBar') || t.closest('[data-qr-open-ordered]')) {
       state.trackerOpen = true;
       refreshTrackedOrders({ isInitialBoot: false });
       renderModals();
@@ -1252,10 +1355,12 @@ export function initQrMenuPage() {
 
     if (t.closest('#btnQrStartFreshSession')) {
       state.trackedOrders = [];
+      state.tableActiveOrders = [];
       state.sessionSettled = false;
       state.trackerOpen = false;
       clearPersistentTableSession();
       renderHero();
+      renderOrderedItemsSummary();
       renderModals();
       return;
     }
@@ -1268,6 +1373,7 @@ export function initQrMenuPage() {
 
   function applyLoadedMenuData(data) {
     state.menu = data;
+    state.tableActiveOrders = Array.isArray(data && data.activeTableOrders) ? data.activeTableOrders : [];
     const counts = new Map();
     for (const p of data.products || []) {
       const c = String(p.category || 'Special').trim();
@@ -1296,7 +1402,7 @@ export function initQrMenuPage() {
         const parsed = JSON.parse(rawCached);
         if (parsed && parsed.data && parsed.data.valid && (Date.now() - Number(parsed.ts || 0)) < 180000) {
           applyLoadedMenuData(parsed.data);
-          cachedSig = `${parsed.data.tableName}:${(parsed.data.products || []).length}:${(parsed.data.modifiers || []).length}`;
+          cachedSig = `${parsed.data.tableName}:${(parsed.data.products || []).length}:${(parsed.data.modifiers || []).length}:0`;
           hadWarmCache = true;
           render();
         }
@@ -1329,10 +1435,12 @@ export function initQrMenuPage() {
       }
 
       try {
-        sessionStorage.setItem(menuCacheKey, JSON.stringify({ ts: Date.now(), data }));
+        const { activeTableOrders: _omitActive, ...catalogOnly } = data;
+        sessionStorage.setItem(menuCacheKey, JSON.stringify({ ts: Date.now(), data: catalogOnly }));
       } catch {}
 
-      const freshSig = `${data.tableName}:${(data.products || []).length}:${(data.modifiers || []).length}`;
+      const activeSig = JSON.stringify((data.activeTableOrders || []).map((o) => `${o.id}:${o.status}:${o.kitchenStatus}:${o.grandTotal}`));
+      const freshSig = `${data.tableName}:${(data.products || []).length}:${(data.modifiers || []).length}:${activeSig}`;
       applyLoadedMenuData(data);
       if (!hadWarmCache || freshSig !== cachedSig) {
         render();
