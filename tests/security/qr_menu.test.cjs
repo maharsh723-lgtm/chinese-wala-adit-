@@ -592,6 +592,59 @@ async function run() {
       return `Express & CF /api/pos/live-pulse delta verified; open Chrome POS updated Table 2 + Toast + Drawer + Chime (soundCount=${prevSoundCount}->${uiLiveSnap.soundCount}) without reload`;
     });
 
+    await record('QR-07', 'QR Session Persists Until Final Bill Only', 'Closing/wiping tab sessionStorage and re-entering /menu?t=... keeps showing active Table 4 order until POS Final Bill settles, then clears cleanly for next visit', async () => {
+      const listEx = await httpReq(baseUrl, '/api/pos/tables/qr-tokens?store=ADIT%20CAMPUS');
+      const t4 = listEx.json.tokens.find((t) => t.tableName === 'Table 4');
+      assert.ok(t4 && t4.qrPath);
+
+      // 1. Simulate leaving tab (wipe sessionStorage cleanly) and re-entering Table 4 QR menu BEFORE Final Bill
+      await cdp.eval('sessionStorage.clear(); true;');
+      await cdp.send('Page.navigate', { url: 'about:blank' });
+      await delay(150);
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 412, height: 892, deviceScaleFactor: 2, mobile: true });
+      await cdp.send('Page.navigate', { url: `${baseUrl}${t4.qrPath}` });
+      await cdp.waitFor(() => Boolean(document.getElementById('btnOpenActiveSessionBar')) && Boolean(document.getElementById('btnOpenOrderTracker')));
+
+      const activeBarText = await cdp.eval(`document.getElementById('btnOpenActiveSessionBar')?.textContent || ''`);
+      assert.ok(activeBarText.includes('Active Table Order'), `Expected active table session bar, got: ${activeBarText}`);
+
+      // Open tracker and verify Devika Nair's order + Running Table Total persisted across tab leave/re-entry
+      await cdp.eval(`document.getElementById('btnOpenActiveSessionBar').click(); true;`);
+      await cdp.waitFor(() => {
+        const txt = document.getElementById('qrTrackerBackdrop')?.textContent || '';
+        return txt.includes('Devika Nair') && txt.includes('Running Table Total');
+      });
+
+      // 2. Finalize Table 4 bill on POS -> verify open QR tracker flips to "Final Bill Settled"
+      const finRes = await httpReq(baseUrl, '/api/pos/tables/finalize', {
+        method: 'POST',
+        body: { tableName: 'Table 4', store: 'ADIT CAMPUS', paymentMethod: 'Cash' }
+      });
+      assert.strictEqual(finRes.status, 200, `Table 4 finalize failed: ${finRes.raw}`);
+
+      await cdp.waitFor(() => {
+        const txt = document.getElementById('qrTrackerBackdrop')?.textContent || '';
+        return txt.includes('Final Bill Settled') && Boolean(document.getElementById('btnQrStartFreshSession'));
+      }, 8000);
+
+      // 3. Re-enter Table 4 QR after Final Bill settled -> old order must be cleared automatically
+      await cdp.eval('sessionStorage.clear(); true;');
+      await cdp.send('Page.navigate', { url: `${baseUrl}${t4.qrPath}` });
+      await cdp.waitFor(() => document.querySelectorAll('.qr-dish-card').length >= 1 && document.body.textContent.includes('Table 4'));
+      await delay(300);
+
+      const postBillState = await cdp.eval(`(() => ({
+        hasTrackerBtn: Boolean(document.getElementById('btnOpenOrderTracker')),
+        hasActiveBar: Boolean(document.getElementById('btnOpenActiveSessionBar')),
+        storedVal: localStorage.getItem('cw_qr_orders_' + ${JSON.stringify(t4.token)})
+      }))()`);
+      assert.strictEqual(postBillState.hasTrackerBtn, false, 'Orders button must clear after Final Bill');
+      assert.strictEqual(postBillState.hasActiveBar, false, 'Active session bar must clear after Final Bill');
+      assert.strictEqual(postBillState.storedVal, null, 'Persistent localStorage session must clear after Final Bill');
+
+      return 'Re-entering /menu with cleared sessionStorage restored Active Table 4 order -> POS Final Bill flipped live view to Final Bill Settled -> next visit started clean';
+    });
+
     await record('QR-05', 'QR Abuse, Rate-Limit, Privacy Headers, Bundle & Audit Hardening', 'Blocks >32KB QR payloads (413), blocks cross-site CSRF (403), throttles IP & per-table KOT floods (429), audits snoop/invalid tokens, sets noindex/no-referrer headers, and exposes zero staff routes in QR bundle', async () => {
       // 1. Privacy & crawler headers on /menu and /robots.txt
       const menuPageRes = await httpReq(baseUrl, '/menu');

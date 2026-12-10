@@ -80,7 +80,9 @@ export function initQrMenuPage() {
   const params = new URLSearchParams(window.location.search || '');
   const tableToken = (params.get('t') || params.get('token') || '').trim();
 
-  const ordersStorageKey = tableToken ? `cw_qr_orders_${tableToken.slice(0, 16)}` : '';
+  const ordersStorageKey = tableToken ? `cw_qr_orders_${tableToken}` : '';
+  const legacyOrdersStorageKey = tableToken ? `cw_qr_orders_${tableToken.slice(0, 16)}` : '';
+  const cartStorageKey = tableToken ? `cw_qr_cart_${tableToken}` : '';
   const guestStorageKey = 'cw_qr_guest_details';
 
   const state = {
@@ -98,6 +100,7 @@ export function initQrMenuPage() {
     catIndexOpen: false,
     cartOpen: false,
     trackerOpen: false,
+    sessionSettled: false,
     submitting: false,
     submitError: '',
     guestName: '',
@@ -120,9 +123,27 @@ export function initQrMenuPage() {
 
   try {
     if (ordersStorageKey) {
-      const savedOrders = JSON.parse(sessionStorage.getItem(ordersStorageKey) || '[]');
+      let savedOrders = JSON.parse(localStorage.getItem(ordersStorageKey) || 'null');
+      if (!Array.isArray(savedOrders) && legacyOrdersStorageKey) {
+        const fromLegacyLocal = JSON.parse(localStorage.getItem(legacyOrdersStorageKey) || 'null');
+        const fromLegacySession = JSON.parse(sessionStorage.getItem(legacyOrdersStorageKey) || 'null');
+        savedOrders = Array.isArray(fromLegacyLocal) ? fromLegacyLocal : (Array.isArray(fromLegacySession) ? fromLegacySession : []);
+      }
       if (Array.isArray(savedOrders)) {
-        state.trackedOrders = savedOrders.filter((o) => o && o.id && o.orderViewToken);
+        const dedup = new Map();
+        savedOrders.forEach((o) => {
+          if (o && o.id && o.orderViewToken) dedup.set(String(o.id), o);
+        });
+        state.trackedOrders = Array.from(dedup.values());
+      }
+    }
+  } catch {}
+
+  try {
+    if (cartStorageKey) {
+      const savedCart = JSON.parse(localStorage.getItem(cartStorageKey) || '[]');
+      if (Array.isArray(savedCart)) {
+        state.cart = savedCart.filter((c) => c && c.productId && Number(c.quantity) > 0);
       }
     }
   } catch {}
@@ -134,13 +155,45 @@ export function initQrMenuPage() {
     state.toastTimer = setTimeout(() => {
       state.toastMsg = '';
       renderToast();
-    }, 2200);
+    }, 2600);
+  }
+
+  function clearPersistentTableSession() {
+    try {
+      if (ordersStorageKey) localStorage.removeItem(ordersStorageKey);
+      if (legacyOrdersStorageKey) {
+        localStorage.removeItem(legacyOrdersStorageKey);
+        sessionStorage.removeItem(legacyOrdersStorageKey);
+      }
+      if (cartStorageKey) localStorage.removeItem(cartStorageKey);
+    } catch {}
   }
 
   function persistTrackedOrders() {
     try {
-      if (ordersStorageKey) {
-        sessionStorage.setItem(ordersStorageKey, JSON.stringify(state.trackedOrders.slice(-20)));
+      if (!ordersStorageKey) return;
+      const activeOnly = state.trackedOrders.filter(
+        (o) => o && o.id && o.orderViewToken && (!o.summary || o.summary.status === 'Active')
+      );
+      if (activeOnly.length > 0) {
+        localStorage.setItem(ordersStorageKey, JSON.stringify(activeOnly.slice(-20)));
+      } else {
+        localStorage.removeItem(ordersStorageKey);
+        if (legacyOrdersStorageKey) {
+          localStorage.removeItem(legacyOrdersStorageKey);
+          sessionStorage.removeItem(legacyOrdersStorageKey);
+        }
+      }
+    } catch {}
+  }
+
+  function persistCart() {
+    try {
+      if (!cartStorageKey) return;
+      if (state.cart.length > 0) {
+        localStorage.setItem(cartStorageKey, JSON.stringify(state.cart.slice(0, 50)));
+      } else {
+        localStorage.removeItem(cartStorageKey);
       }
     } catch {}
   }
@@ -196,6 +249,7 @@ export function initQrMenuPage() {
 
   // Updates ONLY affected product CTA controls + floating cart dock in-place (zero scroll jump or image flicker)
   function syncProductAndDockUi(productId) {
+    persistCart();
     if (productId !== undefined && productId !== null) {
       const targetId = String(productId);
       root.querySelectorAll('[data-dish-cta]').forEach((slot) => {
@@ -244,26 +298,68 @@ export function initQrMenuPage() {
     }
   }
 
-  async function refreshTrackedOrders() {
+  async function refreshTrackedOrders({ isInitialBoot = false } = {}) {
     if (!tableToken || state.trackedOrders.length === 0) return;
     let changed = false;
+    let networkError = false;
+    let sawNewlySettled = false;
+    const hadAnyOnBoot = isInitialBoot && state.trackedOrders.length > 0;
+
     await Promise.all(
       state.trackedOrders.map(async (entry) => {
         try {
-          const url = `${API_BASE}/api/public/qr/orders/${encodeURIComponent(entry.id)}?t=${encodeURIComponent(tableToken)}&ot=${encodeURIComponent(entry.orderViewToken)}`;
+          const url = `${API_BASE}/api/public/qr/orders/${encodeURIComponent(entry.id)}?t=${encodeURIComponent(tableToken)}&ot=${encodeURIComponent(entry.orderViewToken)}&_ts=${Date.now()}`;
           const res = await fetch(url);
           if (res.ok) {
             const data = await res.json();
             if (data && data.order) {
+              const prevStatus = entry.summary && entry.summary.status;
+              if (prevStatus === 'Active' && data.order.status === 'Completed') {
+                sawNewlySettled = true;
+              }
               entry.summary = data.order;
+              entry._missingOnServer = false;
               changed = true;
             }
+          } else if (res.status === 404 || res.status === 403) {
+            entry._missingOnServer = true;
+            changed = true;
           }
-        } catch {}
+        } catch {
+          networkError = true;
+        }
       })
     );
-    if (changed) {
+
+    if (!networkError) {
+      state.trackedOrders = state.trackedOrders.filter((e) => !e._missingOnServer);
+    }
+
+    const activeOrders = state.trackedOrders.filter((o) => o && o.summary && o.summary.status === 'Active');
+    const completedOrders = state.trackedOrders.filter((o) => o && o.summary && o.summary.status === 'Completed');
+
+    if (activeOrders.length > 0) {
+      state.sessionSettled = false;
       persistTrackedOrders();
+    } else if (!networkError) {
+      // Final Bill came out (or orders were voided/deleted): close persistent table session
+      clearPersistentTableSession();
+      if (isInitialBoot) {
+        state.trackedOrders = [];
+        state.sessionSettled = false;
+        changed = true;
+        if (hadAnyOnBoot && completedOrders.length > 0) {
+          showToast('Previous Final Bill was settled. Starting a fresh table session.');
+        }
+      } else if (state.trackedOrders.length > 0) {
+        state.sessionSettled = true;
+        if (sawNewlySettled) {
+          showToast('Final Bill settled! Thank you for dining with us.');
+        }
+      }
+    }
+
+    if (changed) {
       renderHero();
       if (state.trackerOpen) renderModals();
     }
@@ -325,6 +421,10 @@ export function initQrMenuPage() {
       }
 
       persistGuestDetails();
+      if (state.sessionSettled) {
+        state.trackedOrders = [];
+        state.sessionSettled = false;
+      }
       state.trackedOrders.unshift({
         id: data.order.id,
         orderViewToken: data.orderViewToken,
@@ -367,6 +467,31 @@ export function initQrMenuPage() {
     const menu = state.menu;
     if (!slot || !menu) return;
     const trackedCount = state.trackedOrders.length;
+    const activeOrders = state.trackedOrders.filter((o) => o && o.summary && o.summary.status === 'Active');
+    const activeTotal = activeOrders.reduce((acc, o) => acc + (Number(o.summary && o.summary.grandTotal) || 0), 0);
+    const latestActive = activeOrders[0] && activeOrders[0].summary ? activeOrders[0].summary : null;
+
+    let sessionBarHtml = '';
+    if (activeOrders.length > 0) {
+      const kStatus = latestActive ? String(latestActive.kitchenStatus || 'Pending') : 'Pending';
+      sessionBarHtml = `
+        <button type="button" class="qr-active-session-bar" id="btnOpenActiveSessionBar">
+          <span>
+            <strong>${activeOrders.length} Active Table Order${activeOrders.length > 1 ? 's' : ''}</strong>
+            &bull; &#8377;${activeTotal.toFixed(0)} &bull; Kitchen: ${escapeHtml(kStatus)}
+          </span>
+          <span class="qr-active-session-cta">View Orders &rarr;</span>
+        </button>
+      `;
+    } else if (state.sessionSettled && trackedCount > 0) {
+      sessionBarHtml = `
+        <button type="button" class="qr-active-session-bar" id="btnOpenActiveSessionBar">
+          <span><strong>Final Bill Settled</strong> &bull; Thank you for dining with us!</span>
+          <span class="qr-active-session-cta">View Bill</span>
+        </button>
+      `;
+    }
+
     slot.innerHTML = `
       <header class="qr-hero">
         <div class="qr-hero-top">
@@ -391,6 +516,7 @@ export function initQrMenuPage() {
           <span>Ordering directly to <strong>${escapeHtml(menu.tableName)}</strong></span>
           <span class="qr-postbill-badge">Order Now &bull; Pay Final Bill Later</span>
         </div>
+        ${sessionBarHtml}
       </header>
     `;
   }
@@ -819,7 +945,10 @@ export function initQrMenuPage() {
                   </div>
                 `;
               }).join('')}
-              <button type="button" class="qr-primary-btn" data-qr-close-tracker="1">+ Order More Dishes</button>
+              ${state.trackedOrders.some((o) => o && o.summary && o.summary.status === 'Active')
+                ? `<button type="button" class="qr-primary-btn" data-qr-close-tracker="1">+ Order More Dishes</button>`
+                : `<button type="button" class="qr-primary-btn" id="btnQrStartFreshSession">Start New Table Order</button>`
+              }
             `
           }
         </div>
@@ -1114,9 +1243,19 @@ export function initQrMenuPage() {
       return;
     }
 
-    if (t.closest('#btnOpenOrderTracker')) {
+    if (t.closest('#btnOpenOrderTracker') || t.closest('#btnOpenActiveSessionBar')) {
       state.trackerOpen = true;
-      refreshTrackedOrders();
+      refreshTrackedOrders({ isInitialBoot: false });
+      renderModals();
+      return;
+    }
+
+    if (t.closest('#btnQrStartFreshSession')) {
+      state.trackedOrders = [];
+      state.sessionSettled = false;
+      state.trackerOpen = false;
+      clearPersistentTableSession();
+      renderHero();
       renderModals();
       return;
     }
@@ -1198,9 +1337,19 @@ export function initQrMenuPage() {
       if (!hadWarmCache || freshSig !== cachedSig) {
         render();
       }
-      await refreshTrackedOrders();
+      await refreshTrackedOrders({ isInitialBoot: true });
       if (!state.pollTimer) {
-        state.pollTimer = setInterval(refreshTrackedOrders, 10000);
+        state.pollTimer = setInterval(() => {
+          if (document.visibilityState !== 'hidden') {
+            refreshTrackedOrders({ isInitialBoot: false });
+          }
+        }, 5000);
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            refreshTrackedOrders({ isInitialBoot: false });
+          }
+        });
+        window.addEventListener('focus', () => refreshTrackedOrders({ isInitialBoot: false }));
       }
     } catch (err) {
       if (!hadWarmCache || err) {

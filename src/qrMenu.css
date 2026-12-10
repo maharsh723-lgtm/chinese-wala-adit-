@@ -207,6 +207,39 @@ body.qr-menu-body {
   letter-spacing: 0.01em;
 }
 
+.qr-active-session-bar {
+  margin-top: 10px;
+  width: 100%;
+  background: rgba(255, 247, 237, 0.96);
+  border: 1px solid #fed7aa;
+  color: #7c2d12;
+  padding: 10px 12px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+}
+
+.qr-active-session-bar:active {
+  transform: scale(0.99);
+}
+
+.qr-active-session-cta {
+  background: #ea580c;
+  color: #ffffff;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
 /* === Sticky Search & Category Navigation === */
 .qr-controls-sticky {
   position: sticky;
