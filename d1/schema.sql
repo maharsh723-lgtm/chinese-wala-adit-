@@ -203,7 +203,9 @@ CREATE TABLE IF NOT EXISTS pos_order_items (
     quantity INTEGER,
     price REAL,
     modifiers TEXT, -- JSON string array
-    instructions TEXT
+    instructions TEXT,
+    kitchenStatus TEXT DEFAULT 'Pending',
+    kitchenUpdatedAt TEXT
   );
 
 CREATE TABLE IF NOT EXISTS pos_orders (

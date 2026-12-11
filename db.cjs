@@ -323,9 +323,14 @@ db.exec(`
     quantity INTEGER,
     price REAL,
     modifiers TEXT, -- JSON string array
-    instructions TEXT
+    instructions TEXT,
+    kitchenStatus TEXT DEFAULT 'Pending',
+    kitchenUpdatedAt TEXT
   )
 `);
+try { db.exec("ALTER TABLE pos_order_items ADD COLUMN kitchenStatus TEXT DEFAULT 'Pending';"); } catch(e) {}
+try { db.exec("ALTER TABLE pos_order_items ADD COLUMN kitchenUpdatedAt TEXT;"); } catch(e) {}
+try { db.exec("CREATE INDEX IF NOT EXISTS idx_pos_order_items_kitchenStatus ON pos_order_items(kitchenStatus);"); } catch(e) {}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS pos_kitchen_orders (

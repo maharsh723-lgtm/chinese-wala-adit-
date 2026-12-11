@@ -75,6 +75,12 @@ const {
 } = require('./lib/qrService.js');
 const { getPosLivePulse } = require('./lib/livePulseService.js');
 const {
+  normalizeKitchenStatus,
+  sanitizeKitchenOrderItemRow,
+  sanitizeKitchenOrderRow,
+  updateKitchenOrderItemStatus
+} = require('./lib/kitchenService.js');
+const {
   assignEmployeeRoleAndBranch,
   deleteCustomRole,
   getPermissionMatrixForAdmin,
@@ -569,7 +575,9 @@ const LOCAL_STATE_VERSION_SQL = `
     (SELECT COALESCE(MAX(id), '') FROM pos_orders) || ':' ||
     (SELECT COALESCE(SUM(grandTotal), 0) FROM pos_orders) || ':' ||
     (SELECT COUNT(*) FROM pos_orders WHERE status = 'Active') || ':' ||
-    (SELECT COUNT(*) FROM pos_kitchen_orders WHERE status IN ('Pending', 'In Progress', 'Ready')) || ':' ||
+    (SELECT COUNT(*) FROM pos_kitchen_orders WHERE status IN ('Pending', 'In Progress', 'Preparing', 'Ready', 'Complete', 'Dispatched')) || ':' ||
+    (SELECT COUNT(*) FROM pos_order_items WHERE COALESCE(kitchenStatus, 'Pending') != 'Pending') || ':' ||
+    (SELECT COALESCE(MAX(kitchenUpdatedAt), '') FROM pos_order_items) || ':' ||
     (SELECT COUNT(*) FROM pos_products) || ':' ||
     (SELECT COALESCE(SUM(price), 0) FROM pos_products) || ':' ||
     (SELECT COUNT(*) FROM inventory) || ':' ||
@@ -628,12 +636,14 @@ app.get('/api/state', authenticateToken, (req, res) => {
     const canViewFullCustomerPii = hasPermission(req.user, PERMISSIONS.CUSTOMER_PII_FULL);
     const canReadOrders = hasPermission(req.user, PERMISSIONS.ORDER_READ);
     const canReadKds = canReadOrders || hasPermission(req.user, PERMISSIONS.KDS_READ);
+    const isKitchenOnlyView = canReadKds && !canReadOrders;
     const canReadInventory = hasPermission(req.user, PERMISSIONS.INVENTORY_READ);
     const canReadWastage = canReadInventory || hasPermission(req.user, PERMISSIONS.WASTAGE_WRITE);
     const canReadRecipes = hasPermission(req.user, PERMISSIONS.RECIPE_READ);
     const canReadAudit = hasPermission(req.user, PERMISSIONS.AUDIT_READ);
     const canReadTables = hasPermission(req.user, PERMISSIONS.TABLE_READ);
-    if (canReadTables) {
+    const canManageTables = hasPermission(req.user, PERMISSIONS.TABLE_MANAGE);
+    if (canReadTables && (canReadOrders || canManageTables)) {
       try { processDueReservationAlertsLocal(auth.store); } catch {}
     }
     const canApproveLeave = hasPermission(req.user, PERMISSIONS.STAFF_LEAVE_APPROVE) || hasPermission(req.user, PERMISSIONS.STAFF_WRITE);
@@ -704,36 +714,59 @@ app.get('/api/state', authenticateToken, (req, res) => {
     const posTables = canReadTables
       ? filterRowsByUserBranch(db.prepare('SELECT * FROM pos_tables').all(), req.user, 'store')
       : [];
-    const tableReservationsRaw = canReadTables
+    const tableReservationsRaw = (canReadTables && (canReadOrders || canManageTables))
       ? filterRowsByUserBranch(db.prepare('SELECT * FROM table_reservations ORDER BY reservationTime ASC').all(), req.user, 'store')
       : [];
-    const tableReservations = canReadTables
+    const tableReservations = (canReadTables && (canReadOrders || canManageTables))
       ? tableReservationsRaw.map((r) => sanitizeReservationRow(r, canViewFullCustomerPii)).filter(Boolean)
       : [];
     const posCoupons = canReadOrders ? db.prepare('SELECT * FROM pos_coupons').all() : [];
-    const posOrders = canReadOrders
-      ? filterRowsByUserBranch(db.prepare('SELECT * FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000').all(), req.user, 'store')
-      : [];
+    const istTodayStr = new Date(Date.now() + 5.5 * 3600000).toISOString().split('T')[0];
+    const posOrdersRaw = canReadOrders
+      ? db.prepare('SELECT * FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000').all()
+      : (isKitchenOnlyView
+          ? db.prepare(
+              "SELECT id, date, time, orderType, tableName, status, store, source, tokenNumber, dToken, deliveryStatus, estimatedPickupTime, adminNotes FROM pos_orders WHERE status = 'Active' OR (date = ? AND status NOT IN ('Cancelled', 'Deleted', 'Refunded') AND (tableName IS NULL OR TRIM(tableName) = '')) ORDER BY (CASE WHEN status = 'Active' THEN 0 ELSE 1 END) ASC, date DESC, time DESC LIMIT 200"
+            ).all(istTodayStr)
+          : []);
+    const posOrdersScoped = filterRowsByUserBranch(posOrdersRaw, req.user, 'store');
+    const posOrders = isKitchenOnlyView
+      ? posOrdersScoped.map(sanitizeKitchenOrderRow).filter(Boolean)
+      : posOrdersScoped;
 
     const allowedOrderIds = new Set(posOrders.map(o => o.id));
-    const posOrderItems = canReadOrders
-      ? (auth.store === 'All'
+    const posOrderItemsRaw = canReadOrders
+      ? db.prepare(`
+          SELECT oi.* FROM pos_order_items oi
+          WHERE oi.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000)
+        `).all()
+      : (isKitchenOnlyView
           ? db.prepare(`
-              SELECT oi.* FROM pos_order_items oi
-              WHERE oi.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000)
-            `).all()
-          : db.prepare(`
-              SELECT oi.* FROM pos_order_items oi
-              WHERE oi.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 1000)
-            `).all().filter(oi => allowedOrderIds.has(oi.orderId)))
-      : [];
+              SELECT oi.id, oi.orderId, oi.productId, oi.productName, oi.quantity, oi.modifiers, oi.instructions, oi.kitchenStatus, oi.kitchenUpdatedAt
+              FROM pos_order_items oi
+              WHERE oi.orderId IN (
+                SELECT id FROM pos_orders
+                WHERE status = 'Active' OR (date = ? AND status NOT IN ('Cancelled', 'Deleted', 'Refunded') AND (tableName IS NULL OR TRIM(tableName) = ''))
+                ORDER BY (CASE WHEN status = 'Active' THEN 0 ELSE 1 END) ASC, date DESC, time DESC LIMIT 200
+              )
+            `).all(istTodayStr)
+          : []);
+    const posOrderItemsScoped = auth.store === 'All'
+      ? posOrderItemsRaw
+      : posOrderItemsRaw.filter(oi => allowedOrderIds.has(oi.orderId));
+    const posOrderItems = isKitchenOnlyView
+      ? posOrderItemsScoped.map(sanitizeKitchenOrderItemRow).filter(Boolean)
+      : posOrderItemsScoped.map(oi => ({
+          ...oi,
+          kitchenStatus: normalizeKitchenStatus(oi.kitchenStatus)
+        }));
 
     const posKitchenOrders = canReadKds
       ? filterRowsByUserBranch(
           db.prepare(
             canReadOrders
-              ? `SELECT ko.* FROM pos_kitchen_orders ko WHERE ko.status IN ('Pending', 'In Progress', 'Ready') OR ko.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 300)`
-              : `SELECT ko.* FROM pos_kitchen_orders ko WHERE ko.status IN ('Pending', 'In Progress', 'Ready')`
+              ? `SELECT ko.* FROM pos_kitchen_orders ko WHERE ko.status IN ('Pending', 'In Progress', 'Preparing', 'Ready', 'Complete', 'Dispatched') OR ko.orderId IN (SELECT id FROM pos_orders ORDER BY date DESC, time DESC LIMIT 300)`
+              : `SELECT ko.* FROM pos_kitchen_orders ko WHERE ko.status IN ('Pending', 'In Progress', 'Preparing', 'Ready', 'Complete', 'Dispatched') OR ko.orderId IN (SELECT id FROM pos_orders WHERE status = 'Active')`
           ).all(),
           req.user,
           'store'
@@ -6841,6 +6874,36 @@ app.post('/api/pos/tables/release', authenticateToken, (req, res) => {
   }
 });
 
+app.put('/api/pos/kitchen/items/:itemId/status', authenticateToken, async (req, res) => {
+  try {
+    const itemId = decodeURIComponent(String(req.params.itemId || ''));
+    const resObj = await updateKitchenOrderItemStatus({
+      dbAdapter: sqliteDbAdapter,
+      itemId,
+      status: req.body && req.body.status,
+      user: req.user,
+      requestedStore: (req.body && req.body.store) || req.headers['x-store-name'] || null
+    });
+    if (resObj.status === 200) {
+      const io = req.app.get('io');
+      if (io) {
+        io.emit('kot_update', {
+          itemId,
+          orderId: resObj.body.orderId,
+          status: resObj.body.derivedOrderStatus,
+          itemStatus: resObj.body.item && resObj.body.item.kitchenStatus,
+          store: resObj.body.store
+        });
+        io.emit('table_update', { store: resObj.body.store });
+      }
+    }
+    return res.status(resObj.status).json(resObj.body);
+  } catch (err) {
+    console.error('Error updating kitchen item status:', err);
+    return res.status(500).json({ error: 'Failed to update kitchen item status.' });
+  }
+});
+
 app.get('/api/pos/kitchen-orders', authenticateToken, (req, res) => {
   try {
     const auth = requirePerm(req, res, PERMISSIONS.KDS_READ, (req.query && req.query.store) || null);
@@ -7264,12 +7327,14 @@ app.post('/api/pos/orders', authenticateToken, async (req, res) => {
         kotNumber,
         'Pending',
         store,
-        JSON.stringify(verifiedItems.map(item => ({
+        JSON.stringify(verifiedItems.map((item, idx) => ({
+          id: `${orderId}-item-${idx}`,
           productId: item.productId,
           productName: item.productName,
           quantity: item.quantity,
           modifiers: item.modifiers || [],
-          instructions: item.instructions || ''
+          instructions: item.instructions || '',
+          kitchenStatus: 'Pending'
         })))
       );
 
@@ -7324,7 +7389,18 @@ app.post('/api/pos/orders', authenticateToken, async (req, res) => {
         grandTotal,
         kotNumber,
         store,
-        status: orderStatus
+        status: orderStatus,
+        items: verifiedItems.map((item, idx) => ({
+          id: `${orderId}-item-${idx}`,
+          orderId,
+          productId: item.productId,
+          productName: item.productName,
+          quantity: item.quantity,
+          price: item.price,
+          modifiers: item.modifiers || [],
+          instructions: item.instructions || '',
+          kitchenStatus: 'Pending'
+        }))
       }
     };
     if (idemKey) {

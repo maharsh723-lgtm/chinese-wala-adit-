@@ -76,6 +76,11 @@
                         <span>Tables &amp; Bills</span>
                         <span id="navOccupiedTablesBadge" style="display:none; margin-left:auto; background:#ef4444; color:#fff; font-size:0.7rem; font-weight:800; padding:1px 7px; border-radius:9999px;">0</span>
                     </div>
+                    <div class="nav-item" data-target="kitchen">
+                        <i data-lucide="chef-hat"></i>
+                        <span>Kitchen</span>
+                        <span id="navKitchenActiveBadge" style="display:none; margin-left:auto; background:#f59e0b; color:#fff; font-size:0.7rem; font-weight:800; padding:1px 7px; border-radius:9999px;">0</span>
+                    </div>
                 </div>
 
                 <!-- Group: Live Sales -->
@@ -3001,6 +3006,75 @@
                         <div id="activeNonTableOrdersGrid" class="tables-grid-overview">
                             <!-- Populated dynamically -->
                         </div>
+                    </div>
+                </div>
+
+                <!-- SCREEN: KITCHEN PANEL (TABLE-BASED SPLIT VIEW & PER-DISH TRACKER) -->
+                <div class="app-screen" id="screen-kitchen">
+                    <div class="screen-header-layout" style="margin-bottom: 14px;">
+                        <div class="screen-title-desc">
+                            <h1 style="display:flex; align-items:center; gap:10px;">
+                                <span>Kitchen</span>
+                                <span class="kitchen-live-pill"><span class="kitchen-live-dot"></span>Live Sync</span>
+                            </h1>
+                            <p>Click a table to view its orders and update each dish through Preparing, Complete, Dispatched, and Delivered. Orders stay until the final bill is paid.</p>
+                        </div>
+                        <div class="screen-actions" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                            <div class="kitchen-filter-pills" id="kitchenFilterPills">
+                                <button type="button" class="saas-btn kitchen-filter-btn active" data-kitchen-filter="all">All Tables</button>
+                                <button type="button" class="saas-btn kitchen-filter-btn" data-kitchen-filter="active">Active Orders</button>
+                                <button type="button" class="saas-btn kitchen-filter-btn" data-kitchen-filter="in_progress">Pending / Cooking</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Kitchen KPI Strip -->
+                    <div class="kitchen-kpi-strip">
+                        <div class="kitchen-kpi-card" style="border-left-color: #ef4444;">
+                            <span class="kitchen-kpi-label">Active Tables</span>
+                            <strong class="kitchen-kpi-val" id="kitchenKpiActiveTables" style="color:#ef4444;">0</strong>
+                        </div>
+                        <div class="kitchen-kpi-card" style="border-left-color: #f97316;">
+                            <span class="kitchen-kpi-label">New / Pending Dishes</span>
+                            <strong class="kitchen-kpi-val" id="kitchenKpiPending" style="color:#f97316;">0</strong>
+                        </div>
+                        <div class="kitchen-kpi-card" style="border-left-color: #eab308;">
+                            <span class="kitchen-kpi-label">Preparing</span>
+                            <strong class="kitchen-kpi-val" id="kitchenKpiPreparing" style="color:#d97706;">0</strong>
+                        </div>
+                        <div class="kitchen-kpi-card" style="border-left-color: #0ea5e9;">
+                            <span class="kitchen-kpi-label">Complete / Dispatched</span>
+                            <strong class="kitchen-kpi-val" id="kitchenKpiReady" style="color:#0284c7;">0</strong>
+                        </div>
+                        <div class="kitchen-kpi-card" style="border-left-color: #10b981;">
+                            <span class="kitchen-kpi-label">Delivered (On Table)</span>
+                            <strong class="kitchen-kpi-val" id="kitchenKpiDelivered" style="color:#10b981;">0</strong>
+                        </div>
+                    </div>
+
+                    <!-- Split View: Tables on Left, Selected Table Orders on Right -->
+                    <div class="kitchen-split-layout">
+                        <section class="kitchen-left-pane" aria-label="Tables and Takeaway Orders">
+                            <div class="kitchen-pane-section-head">
+                                <span><i data-lucide="utensils-crossed" style="width:15px; height:15px;"></i> Dine-In Tables</span>
+                                <span class="kitchen-count-chip" id="kitchenTablesCountChip">0 tables</span>
+                            </div>
+                            <div id="kitchenTablesGrid" class="kitchen-tables-grid">
+                                <!-- Populated dynamically -->
+                            </div>
+
+                            <div class="kitchen-pane-section-head" style="margin-top: 20px;">
+                                <span><i data-lucide="shopping-bag" style="width:15px; height:15px;"></i> Takeaway &amp; Delivery</span>
+                                <span class="kitchen-count-chip" id="kitchenNonTableCountChip">0 orders</span>
+                            </div>
+                            <div id="kitchenNonTableList" class="kitchen-nontable-list">
+                                <!-- Populated dynamically -->
+                            </div>
+                        </section>
+
+                        <section class="kitchen-right-pane" id="kitchenOrdersDetailPane" aria-label="Selected Table Orders">
+                            <!-- Populated dynamically -->
+                        </section>
                     </div>
                 </div>
 

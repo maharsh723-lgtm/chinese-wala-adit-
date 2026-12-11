@@ -384,8 +384,9 @@ export function initQrMenuPage() {
           const mData = await mRes.json().catch(() => null);
           if (mData && mData.valid) {
             const nextList = Array.isArray(mData.activeTableOrders) ? mData.activeTableOrders : [];
-            const prevSig = JSON.stringify(state.tableActiveOrders.map((o) => `${o.id}:${o.status}:${o.kitchenStatus}:${o.grandTotal}`));
-            const nextSig = JSON.stringify(nextList.map((o) => `${o.id}:${o.status}:${o.kitchenStatus}:${o.grandTotal}`));
+            const sigOf = (list) => JSON.stringify((list || []).map((o) => `${o.id}:${o.status}:${o.kitchenStatus}:${o.grandTotal}:${(o.items || []).map((it) => it.kitchenStatus || '').join(',')}`));
+            const prevSig = sigOf(state.tableActiveOrders);
+            const nextSig = sigOf(nextList);
             if (prevSig !== nextSig) {
               state.tableActiveOrders = nextList;
               changed = true;
@@ -589,11 +590,16 @@ export function initQrMenuPage() {
       const statusLabel = settled ? 'Settled' : (ord.kitchenStatus || 'Pending');
       for (const it of ord.items || []) {
         const mods = Array.isArray(it.modifiers) && it.modifiers.length ? ` (+ ${it.modifiers.join(', ')})` : '';
+        const itemKStatus = settled ? 'Settled' : (it.kitchenStatus || statusLabel);
+        const itemKCls = String(itemKStatus || 'pending').toLowerCase().replace(/\s+/g, '-');
         rowsHtml.push(`
           <div class="qr-ordered-item">
             <div style="min-width:0; flex:1;">
               <div style="font-weight:700; color:var(--qr-text);">${escapeHtml(it.productName)}${escapeHtml(mods)} &times; ${Number(it.quantity || 1)}</div>
-              <div style="font-size:0.7rem; color:var(--qr-muted);">${escapeHtml(kotLabel)} &bull; ${escapeHtml(statusLabel)}</div>
+              <div style="font-size:0.7rem; color:var(--qr-muted); display:flex; align-items:center; gap:6px; margin-top:2px;">
+                <span>${escapeHtml(kotLabel)}</span>
+                <span class="qr-dish-status-pill qr-st-${escapeHtml(itemKCls)}">${escapeHtml(itemKStatus)}</span>
+              </div>
             </div>
             <strong style="font-variant-numeric:tabular-nums;">&#8377;${(Number(it.price || 0) * Number(it.quantity || 1)).toFixed(0)}</strong>
           </div>
@@ -1012,8 +1018,9 @@ export function initQrMenuPage() {
                 if (!ord) return '';
                 const settled = ord.status === 'Completed';
                 const kStat = String(ord.kitchenStatus || 'Pending');
-                const cookingDone = settled || ['In Progress', 'Preparing', 'Ready', 'Served'].includes(kStat);
-                const readyDone = settled || ['Ready', 'Served'].includes(kStat);
+                const rankMap = { Pending: 0, 'In Progress': 1, Preparing: 1, Ready: 2, Complete: 2, Dispatched: 3, Served: 4, Delivered: 4 };
+                const kRank = settled ? 5 : (rankMap[kStat] ?? 0);
+                const readyDone = settled || kRank >= 2;
                 const guestLabel = ord.customerName ? String(ord.customerName) : `${menu.tableName} Guest`;
                 return `
                   <div class="qr-order-status-card">
@@ -1027,19 +1034,27 @@ export function initQrMenuPage() {
                       </span>
                     </div>
                     <div class="qr-progress-track">
-                      <div class="qr-step ${settled ? 'complete' : 'done'}">1. Sent to Kitchen</div>
-                      <div class="qr-step ${settled ? 'complete' : cookingDone ? 'done' : ''}">2. Cooking</div>
-                      <div class="qr-step ${readyDone ? 'complete' : ''}">3. ${settled ? 'Billed' : 'Ready'}</div>
+                      <div class="qr-step ${kRank >= 1 ? 'done' : ''}">Preparing</div>
+                      <div class="qr-step ${kRank >= 2 ? 'done' : ''}">Complete</div>
+                      <div class="qr-step ${kRank >= 3 ? 'done' : ''}">Dispatched</div>
+                      <div class="qr-step ${kRank >= 4 ? 'complete' : ''}">${settled ? 'Billed' : 'Delivered'}</div>
                     </div>
                     <div style="font-size:0.79rem; color:var(--qr-muted); margin-bottom:8px;">
                       Guest: <strong>${escapeHtml(guestLabel)}</strong> &bull; ${escapeHtml(ord.time || '')}
                     </div>
-                    ${(ord.items || []).map((it) => `
-                      <div style="display:flex; justify-content:space-between; font-size:0.84rem; padding:3px 0;">
-                        <span>${escapeHtml(it.productName)} &times; ${Number(it.quantity)}</span>
-                        <strong style="font-variant-numeric:tabular-nums;">&#8377;${(Number(it.price || 0) * Number(it.quantity || 1)).toFixed(0)}</strong>
-                      </div>
-                    `).join('')}
+                    ${(ord.items || []).map((it) => {
+                      const dSt = settled ? 'Settled' : (it.kitchenStatus || kStat || 'Pending');
+                      const dCls = String(dSt).toLowerCase().replace(/\s+/g, '-');
+                      return `
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:0.84rem; padding:4px 0;">
+                          <span style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0;">
+                            <span>${escapeHtml(it.productName)} &times; ${Number(it.quantity)}</span>
+                            <span class="qr-dish-status-pill qr-st-${escapeHtml(dCls)}">${escapeHtml(dSt)}</span>
+                          </span>
+                          <strong style="font-variant-numeric:tabular-nums; flex-shrink:0;">&#8377;${(Number(it.price || 0) * Number(it.quantity || 1)).toFixed(0)}</strong>
+                        </div>
+                      `;
+                    }).join('')}
                     <div style="border-top:1px dashed var(--qr-border); margin-top:8px; padding-top:8px; display:flex; justify-content:space-between; font-weight:800; font-size:0.9rem;">
                       <span>Round Total (${escapeHtml(ord.paymentStatus || 'Pending')})</span>
                       <span style="font-variant-numeric:tabular-nums;">&#8377;${Number(ord.grandTotal || 0).toFixed(2)}</span>
@@ -1439,7 +1454,7 @@ export function initQrMenuPage() {
         sessionStorage.setItem(menuCacheKey, JSON.stringify({ ts: Date.now(), data: catalogOnly }));
       } catch {}
 
-      const activeSig = JSON.stringify((data.activeTableOrders || []).map((o) => `${o.id}:${o.status}:${o.kitchenStatus}:${o.grandTotal}`));
+      const activeSig = JSON.stringify((data.activeTableOrders || []).map((o) => `${o.id}:${o.status}:${o.kitchenStatus}:${o.grandTotal}:${(o.items || []).map((it) => it.kitchenStatus || '').join(',')}`));
       const freshSig = `${data.tableName}:${(data.products || []).length}:${(data.modifiers || []).length}:${activeSig}`;
       applyLoadedMenuData(data);
       if (!hadWarmCache || freshSig !== cachedSig) {

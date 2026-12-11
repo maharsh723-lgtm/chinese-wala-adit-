@@ -112,7 +112,7 @@ function initApp() {
                 baseRoleKey: "manager",
                 normalizedRole: "manager",
                 allowedPanels: [
-                    "dashboard", "billing", "tables", "live-sales-stream", "daily-expenses",
+                    "dashboard", "billing", "tables", "kitchen", "live-sales-stream", "daily-expenses",
                     "opening-checklist", "closing-checklist", "inventory-overview", "procurement-module",
                     "recipe-management", "wastage-management", "material-reconciliation", "pl-automation",
                     "monthly-pl-report", "pl-management-dashboard", "attendance-system", "reports-portal",
@@ -772,6 +772,7 @@ function initApp() {
     function renderAllLists() {
         configureSidebarForRoles();
         if (typeof updateOccupiedTablesBadges === 'function') updateOccupiedTablesBadges();
+        if (typeof updateKitchenActiveBadge === 'function') updateKitchenActiveBadge();
         switch (currentActiveScreen) {
             case 'dashboard': renderDashboard(); break;
             case 'opening-checklist': renderChecklistScreen('opening'); break;
@@ -794,6 +795,7 @@ function initApp() {
             case 'material-reconciliation': renderMaterialReconciliationScreen(); break;
             case 'billing': renderBillingScreen(); break;
             case 'tables': renderTablesScreen(); break;
+            case 'kitchen': renderKitchenPanel(); break;
             case 'cash-reconciliation': renderCashReconciliationScreen(); break;
             case 'settings-panel': renderSettingsScreen(); break;
             case 'excel-import': renderExcelImportScreen(); break;
@@ -924,8 +926,11 @@ function initApp() {
         } catch {}
 
         if (typeof updateOccupiedTablesBadges === 'function') updateOccupiedTablesBadges();
+        if (typeof updateKitchenActiveBadge === 'function') updateKitchenActiveBadge();
         if (currentActiveScreen === 'tables' && typeof renderTablesScreen === 'function') {
             renderTablesScreen();
+        } else if (currentActiveScreen === 'kitchen' && typeof renderKitchenPanel === 'function') {
+            renderKitchenPanel();
         } else if (currentActiveScreen === 'live-sales-stream' && typeof window.renderLiveSalesStream === 'function') {
             window.renderLiveSalesStream();
         } else if (currentActiveScreen === 'kitchen-kds' && typeof renderKitchenKdsScreen === 'function') {
@@ -945,15 +950,20 @@ function initApp() {
         }
 
         // Fallback alert + sound if an active QR order arrived before notification row triggered
+        // Suppressed on Kitchen panel and for kitchen_staff accounts (no sound alerts or price leaks)
+        const suppressKitchenAlerts = currentActiveScreen === 'kitchen'
+            || (currentUser && (currentUser.baseRoleKey === 'kitchen_staff' || currentUser.roleKey === 'kitchen_staff'));
         newlyArrivedQrOrders.forEach(ord => {
             const notifKey = `notif-qr-${ord.id}`;
             if (!_toastedServerNotifIds.has(notifKey)) {
                 _toastedServerNotifIds.add(notifKey);
-                if (typeof showToast === 'function') {
-                    showToast(`New QR Order (${ord.tableName || 'Table'}): ${ord.customerName || 'Guest'} • ₹${Number(ord.grandTotal || 0).toFixed(2)}`, 'qr');
-                }
-                if (typeof playNewQrOrderSound === 'function') {
-                    playNewQrOrderSound(notifKey);
+                if (!suppressKitchenAlerts) {
+                    if (typeof showToast === 'function') {
+                        showToast(`New QR Order (${ord.tableName || 'Table'}): ${ord.customerName || 'Guest'} • ₹${Number(ord.grandTotal || 0).toFixed(2)}`, 'qr');
+                    }
+                    if (typeof playNewQrOrderSound === 'function') {
+                        playNewQrOrderSound(notifKey);
+                    }
                 }
             }
         });
@@ -1071,6 +1081,16 @@ function initApp() {
         }
         if (!isActualOwner && settingsActiveTab === "permissions") {
             switchSettingsTab("menu");
+        }
+
+        // Lock down non-kitchen header actions when a Kitchen Staff account is logged in
+        const isKitchenOnly = Boolean(
+            (currentUser && (currentUser.baseRoleKey === "kitchen_staff" || currentUser.roleKey === "kitchen_staff")) ||
+            (allowedSet && allowedSet.size === 1 && allowedSet.has("kitchen"))
+        );
+        const notifTriggerBtn = document.getElementById("notificationsTriggerBtn");
+        if (notifTriggerBtn) {
+            notifTriggerBtn.style.display = isKitchenOnly ? "none" : "";
         }
     }
 
@@ -8831,6 +8851,7 @@ function initApp() {
         "dashboard": { slug: "dashboard", title: "Dashboard" },
         "billing": { slug: "billing", title: "Billing" },
         "tables": { slug: "tables", title: "Tables & Bills" },
+        "kitchen": { slug: "kitchen", title: "Kitchen" },
         "live-sales-stream": { slug: "live-sales-stream", title: "Live Sales Stream" },
         "daily-expenses": { slug: "daily-expenses", title: "Daily Expenses" },
         "national-overview": { slug: "national-overview", title: "National Overview" },
@@ -8944,7 +8965,7 @@ function initApp() {
         syncPageTitleAndUrl(screenId, navOptions.historyMode || "replace");
         
         renderAllLists();
-        if (screenId === 'live-sales-stream' || screenId === 'tables' || screenId === 'kitchen-kds' || screenId === 'billing') {
+        if (screenId === 'live-sales-stream' || screenId === 'tables' || screenId === 'kitchen' || screenId === 'kitchen-kds' || screenId === 'billing') {
             pollPosLivePulse(true);
         }
     }
@@ -13171,6 +13192,9 @@ function initApp() {
     }
 
     function playNewQrOrderSound(dedupeKey = null) {
+        if (currentActiveScreen === 'kitchen' || (currentUser && (currentUser.baseRoleKey === 'kitchen_staff' || currentUser.roleKey === 'kitchen_staff'))) {
+            return false;
+        }
         if (dedupeKey) {
             if (_announcedQrSoundKeys.has(dedupeKey)) return false;
             if (_announcedQrSoundKeys.size > 500) _announcedQrSoundKeys.clear();
@@ -14968,15 +14992,17 @@ function initApp() {
         }
 
         posOrders.push(orderObj);
-        (orderObj.items || []).forEach(item => {
+        (orderObj.items || []).forEach((item, idx) => {
             posOrderItems.push({
+                id: item.id || `${orderObj.id}-item-${idx}`,
                 orderId: orderObj.id,
                 productId: item.productId,
                 productName: item.productName || item.name,
                 quantity: item.quantity,
                 price: item.price,
                 modifiers: typeof item.modifiers === 'string' ? item.modifiers : JSON.stringify(item.modifiers || []),
-                instructions: item.instructions || ''
+                instructions: item.instructions || '',
+                kitchenStatus: item.kitchenStatus || 'Pending'
             });
         });
 
@@ -14987,7 +15013,11 @@ function initApp() {
                 kotNumber: orderObj.kotNumber,
                 status: 'Pending',
                 store: orderObj.store,
-                items: orderObj.items
+                items: (orderObj.items || []).map((item, idx) => ({
+                    id: item.id || `${orderObj.id}-item-${idx}`,
+                    ...item,
+                    kitchenStatus: item.kitchenStatus || 'Pending'
+                }))
             });
         }
 
@@ -15002,6 +15032,8 @@ function initApp() {
         clearPOSBillingCartAndResetTable();
         incrementToken();
         if (typeof renderTablesScreen === 'function') renderTablesScreen();
+        if (typeof updateKitchenActiveBadge === 'function') updateKitchenActiveBadge();
+        if (currentActiveScreen === 'kitchen' && typeof renderKitchenPanel === 'function') renderKitchenPanel();
 
         const invoiceModalEl = document.getElementById("modalPOSInvoice");
         if (invoiceModalEl) invoiceModalEl.style.display = "none";
@@ -15266,7 +15298,9 @@ function initApp() {
         if (typeof renderTableDropdown === 'function') renderTableDropdown();
         if (typeof renderTableFloorPlan === 'function') renderTableFloorPlan();
         updateOccupiedTablesBadges();
+        if (typeof updateKitchenActiveBadge === 'function') updateKitchenActiveBadge();
         if (typeof renderTablesScreen === 'function') renderTablesScreen();
+        if (currentActiveScreen === 'kitchen' && typeof renderKitchenPanel === 'function') renderKitchenPanel();
         window._liveSalesUserPickedDate = false;
         selectedLiveSalesFilterDate = (finalizedOrders[finalizedOrders.length - 1]?.date) || getTodayDateStr();
         if (typeof window.renderLiveSalesStream === 'function') window.renderLiveSalesStream();
@@ -15525,14 +15559,23 @@ function initApp() {
                     allRawItems = allRawItems.concat(o.items || []);
                 });
 
-                const aggregatedItems = window.aggregateOrderItems ? window.aggregateOrderItems(allRawItems) : allRawItems;
-                const itemsHtml = aggregatedItems.map(i => {
+                const allItemsWithStatus = ordersForTable.flatMap(o => getOrderItemsWithKitchenStatus(o));
+                const tableKitchenStatus = allItemsWithStatus.length > 0 ? deriveKitchenOrderStatus(allItemsWithStatus) : 'Pending';
+                const tableKitchenCls = getKitchenStatusClass(tableKitchenStatus);
+                const itemsHtml = allItemsWithStatus.map(i => {
                     const pQty = parseInt(i.quantity || i.qty || 1);
-                    const pAmt = (parseFloat(i.price || 0) * pQty).toFixed(2);
+                    const matchingRaw = allRawItems.find(r => (r.id && i.id && r.id === i.id) || (r.productName === i.productName && r.orderId === i.orderId));
+                    const unitPrice = parseFloat((matchingRaw && matchingRaw.price) || i.price || 0);
+                    const pAmt = (unitPrice * pQty).toFixed(2);
+                    const kSt = normalizeKitchenDishStatus(i.kitchenStatus);
+                    const kCls = getKitchenStatusClass(kSt);
                     return `
-                        <div class="table-mgmt-item-row">
-                            <span><strong>${escapeHTML(i.productName || i.name || 'Item')}</strong> &times; ${pQty}</span>
-                            <span style="font-weight:700;">₹${pAmt}</span>
+                        <div class="table-mgmt-item-row" style="align-items:center;">
+                            <span style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap; min-width:0;">
+                                <strong>${escapeHTML(i.productName || i.name || 'Item')}</strong> &times; ${pQty}
+                                <span class="table-kitchen-pill ${kCls}">${escapeHTML(getKitchenStatusDisplayLabel(kSt))}</span>
+                            </span>
+                            <span style="font-weight:700; flex-shrink:0;">₹${pAmt}</span>
                         </div>
                     `;
                 }).join('');
@@ -15547,6 +15590,7 @@ function initApp() {
                                 <div class="table-mgmt-title" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                                     <span>${escapeHTML(tbl.name)}</span>
                                     ${hasQrOrder ? `<span style="background:#0ea5e9; color:#fff; padding:2px 7px; border-radius:999px; font-size:0.65rem; font-weight:800;">QR ORDER</span>` : ''}
+                                    <span class="table-kitchen-pill ${tableKitchenCls}">Kitchen: ${escapeHTML(getKitchenStatusDisplayLabel(tableKitchenStatus))}</span>
                                 </div>
                                 <div style="font-size: 0.75rem; font-weight: 700; color: var(--orange-primary); margin-top: 2px;">
                                     ${ordersForTable.length} Active Order${ordersForTable.length > 1 ? 's' : ''} &bull; Tokens: ${escapeHTML(tokens.join(', ') || 'N/A')}
@@ -15586,18 +15630,33 @@ function initApp() {
                 nonTableSection.style.display = "block";
                 nonTableGrid.innerHTML = nonTableOrders.map(ord => {
                     const tk = window.getOrderTokenKey ? window.getOrderTokenKey(ord) : (ord.tokenNumber || '');
-                    const itemsHtml = (ord.items || []).map(i => `
-                        <div class="table-mgmt-item-row">
-                            <span><strong>${i.productName || i.name || 'Item'}</strong> &times; ${i.quantity || 1}</span>
-                            <span style="font-weight:700;">₹${((parseFloat(i.price) || 0) * (parseInt(i.quantity) || 1)).toFixed(2)}</span>
-                        </div>
-                    `).join('');
+                    const itemsWithSt = getOrderItemsWithKitchenStatus(ord);
+                    const ordKStatus = deriveKitchenOrderStatus(itemsWithSt);
+                    const ordKCls = getKitchenStatusClass(ordKStatus);
+                    const itemsHtml = itemsWithSt.map(i => {
+                        const rawMatch = (ord.items || []).find(r => (r.id && i.id && r.id === i.id) || r.productName === i.productName);
+                        const unitPrice = parseFloat((rawMatch && rawMatch.price) || i.price || 0);
+                        const kSt = normalizeKitchenDishStatus(i.kitchenStatus);
+                        const kCls = getKitchenStatusClass(kSt);
+                        return `
+                            <div class="table-mgmt-item-row" style="align-items:center;">
+                                <span style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                                    <strong>${escapeHTML(i.productName || i.name || 'Item')}</strong> &times; ${i.quantity || 1}
+                                    <span class="table-kitchen-pill ${kCls}">${escapeHTML(getKitchenStatusDisplayLabel(kSt))}</span>
+                                </span>
+                                <span style="font-weight:700;">₹${(unitPrice * (parseInt(i.quantity) || 1)).toFixed(2)}</span>
+                            </div>
+                        `;
+                    }).join('');
                     return `
                         <div class="table-mgmt-card occupied">
                             <div class="table-mgmt-card-header">
                                 <div>
-                                    <div class="table-mgmt-title">${ord.orderType || 'Takeaway'} &bull; Token #${tk || 'N/A'}</div>
-                                    <div style="font-size: 0.75rem; color: var(--text-tertiary); margin-top: 2px;">${ord.customerName || 'Walk-in Guest'} &bull; ${ord.time || ''}</div>
+                                    <div class="table-mgmt-title" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                        <span>${escapeHTML(ord.orderType || 'Takeaway')} &bull; Token #${escapeHTML(tk || 'N/A')}</span>
+                                        <span class="table-kitchen-pill ${ordKCls}">Kitchen: ${escapeHTML(getKitchenStatusDisplayLabel(ordKStatus))}</span>
+                                    </div>
+                                    <div style="font-size: 0.75rem; color: var(--text-tertiary); margin-top: 2px;">${escapeHTML(ord.customerName || 'Walk-in Guest')} &bull; ${escapeHTML(ord.time || '')}</div>
                                 </div>
                                 <span class="table-status-pill occupied">Pending Bill</span>
                             </div>
@@ -15620,6 +15679,634 @@ function initApp() {
 
         if (window.lucide) window.lucide.createIcons();
     }
+
+    // =========================================================================
+    // KITCHEN PANEL (SPLIT-VIEW TABLES + PER-DISH STATUS TRACKER)
+    // =========================================================================
+    const KITCHEN_ACTION_STEPS = ['Preparing', 'Complete', 'Dispatched', 'Delivered'];
+    const KITCHEN_STATUS_RANK_MAP = {
+        Pending: 0,
+        Preparing: 1,
+        Complete: 2,
+        Dispatched: 3,
+        Delivered: 4
+    };
+    let kitchenScreenFilter = 'all';
+    let kitchenSelectedTarget = null; // { type: 'table', key: 't1', label: 'T1' } | { type: 'nontable', key: orderId }
+    let kitchenListenersBound = false;
+    const kitchenItemUpdateInFlight = new Set();
+
+    function normalizeKitchenDishStatus(raw) {
+        const s = String(raw || '').trim().toLowerCase();
+        if (s === 'preparing' || s === 'in progress' || s === 'cooking') return 'Preparing';
+        if (s === 'complete' || s === 'completed' || s === 'ready') return 'Complete';
+        if (s === 'dispatched' || s === 'out') return 'Dispatched';
+        if (s === 'delivered' || s === 'served') return 'Delivered';
+        return 'Pending';
+    }
+
+    function deriveKitchenOrderStatus(items = [], fallback = 'Pending') {
+        if (!Array.isArray(items) || items.length === 0) {
+            return normalizeKitchenDishStatus(fallback);
+        }
+        const ranks = items.map(it => KITCHEN_STATUS_RANK_MAP[normalizeKitchenDishStatus(it && it.kitchenStatus)] ?? 0);
+        const minRank = Math.min(...ranks);
+        const maxRank = Math.max(...ranks);
+        if (minRank >= 4) return 'Delivered';
+        if (minRank >= 3) return 'Dispatched';
+        if (minRank >= 2) return 'Complete';
+        if (maxRank >= 1) return 'Preparing';
+        return 'Pending';
+    }
+
+    function getKitchenStatusClass(status) {
+        return normalizeKitchenDishStatus(status).toLowerCase();
+    }
+
+    function getKitchenStatusDisplayLabel(status) {
+        const norm = normalizeKitchenDishStatus(status);
+        return norm === 'Pending' ? 'New' : norm;
+    }
+
+    function parseKitchenTableSortNum(name) {
+        const m = String(name || '').match(/(\d+)/);
+        return m ? Number(m[1]) : 9999;
+    }
+
+    function getOrderItemsWithKitchenStatus(order) {
+        const fromGlobal = (posOrderItems || []).filter(i => i && i.orderId === order.id);
+        const rawList = fromGlobal.length > 0 ? fromGlobal : (Array.isArray(order.items) ? order.items : []);
+        return rawList.map((it, idx) => {
+            let mods = [];
+            if (Array.isArray(it.modifiers)) {
+                mods = it.modifiers;
+            } else if (typeof it.modifiers === 'string' && it.modifiers.trim()) {
+                try {
+                    const parsed = JSON.parse(it.modifiers);
+                    if (Array.isArray(parsed)) mods = parsed;
+                } catch {}
+            }
+            return {
+                id: it.id || `${order.id}-item-${idx}`,
+                orderId: order.id,
+                productId: it.productId || '',
+                productName: it.productName || it.name || 'Item',
+                quantity: parseInt(it.quantity || it.qty || 1, 10) || 1,
+                modifiers: mods,
+                instructions: it.instructions || '',
+                kitchenStatus: normalizeKitchenDishStatus(it.kitchenStatus),
+                kitchenUpdatedAt: it.kitchenUpdatedAt || null
+            };
+        });
+    }
+
+    function getKitchenOrdersData(storeName) {
+        const todayStr = getTodayDateStr();
+        const kotByOrderId = new Map();
+        (posKitchenOrders || []).forEach(k => {
+            if (k && k.orderId) kotByOrderId.set(k.orderId, k);
+        });
+
+        const storeTables = (posTables || [])
+            .filter(t => !storeName || (t.store || 'ADIT CAMPUS') === storeName)
+            .slice()
+            .sort((a, b) => {
+                const diff = parseKitchenTableSortNum(a.name) - parseKitchenTableSortNum(b.name);
+                if (diff !== 0) return diff;
+                return String(a.name || '').localeCompare(String(b.name || ''));
+            });
+
+        const tableOrdersMap = new Map();
+        const nonTableOrders = [];
+
+        (posOrders || []).forEach(o => {
+            if (!o || !o.id) return;
+            if (storeName && (o.store || 'ADIT CAMPUS') !== storeName) return;
+            const st = String(o.status || '');
+            if (['Cancelled', 'Deleted', 'Refunded'].includes(st)) return;
+
+            const tKey = window.getOrderTableKey ? window.getOrderTableKey(o) : (o.tableName ? String(o.tableName).trim() : null);
+            const items = getOrderItemsWithKitchenStatus(o);
+            const kot = kotByOrderId.get(o.id) || null;
+            const derivedStatus = deriveKitchenOrderStatus(items, kot && kot.status);
+            const enriched = {
+                ...o,
+                kotNumber: (kot && kot.kotNumber) || o.kotNumber || null,
+                items,
+                derivedKitchenStatus: derivedStatus
+            };
+
+            if (tKey) {
+                // Dine-In table orders stay on the table until Final Bill is paid (status === 'Active')
+                if (st === 'Active') {
+                    const norm = tKey.toLowerCase();
+                    if (!tableOrdersMap.has(norm)) tableOrdersMap.set(norm, []);
+                    tableOrdersMap.get(norm).push(enriched);
+                }
+            } else {
+                // Takeaway / Delivery orders: show Active unpaid orders AND today's paid/online orders not yet fully Delivered
+                const hasUndelivered = items.length === 0 || items.some(it => it.kitchenStatus !== 'Delivered');
+                if (st === 'Active' || (o.date === todayStr && hasUndelivered)) {
+                    nonTableOrders.push(enriched);
+                }
+            }
+        });
+
+        // Sort each table's orders chronologically (Order #1, Order #2, ...)
+        tableOrdersMap.forEach((list) => {
+            list.sort((a, b) => String(`${a.date || ''} ${a.time || ''}`).localeCompare(String(`${b.date || ''} ${b.time || ''}`)));
+        });
+        nonTableOrders.sort((a, b) => String(`${b.date || ''} ${b.time || ''}`).localeCompare(String(`${a.date || ''} ${a.time || ''}`)));
+
+        return { storeTables, tableOrdersMap, nonTableOrders };
+    }
+
+    function updateKitchenActiveBadge() {
+        const badge = document.getElementById("navKitchenActiveBadge");
+        if (!badge) return;
+        const storeName = getPOSStore();
+        const { tableOrdersMap, nonTableOrders } = getKitchenOrdersData(storeName);
+        let undeliveredDishes = 0;
+        tableOrdersMap.forEach(orders => {
+            orders.forEach(o => {
+                (o.items || []).forEach(it => {
+                    if (it.kitchenStatus !== 'Delivered') undeliveredDishes++;
+                });
+            });
+        });
+        nonTableOrders.forEach(o => {
+            (o.items || []).forEach(it => {
+                if (it.kitchenStatus !== 'Delivered') undeliveredDishes++;
+            });
+        });
+        if (undeliveredDishes > 0) {
+            badge.textContent = String(undeliveredDishes);
+            badge.style.display = "inline-block";
+        } else {
+            badge.style.display = "none";
+        }
+    }
+    window.updateKitchenActiveBadge = updateKitchenActiveBadge;
+
+    function bindKitchenPanelListeners() {
+        if (kitchenListenersBound) return;
+        const screen = document.getElementById("screen-kitchen");
+        if (!screen) return;
+        kitchenListenersBound = true;
+
+        screen.addEventListener("click", (e) => {
+            const filterBtn = e.target.closest(".kitchen-filter-btn");
+            if (filterBtn) {
+                const nextFilter = filterBtn.getAttribute("data-kitchen-filter") || "all";
+                kitchenScreenFilter = nextFilter;
+                screen.querySelectorAll(".kitchen-filter-btn").forEach(b => {
+                    b.classList.toggle("active", b.getAttribute("data-kitchen-filter") === nextFilter);
+                });
+                renderKitchenPanel();
+                return;
+            }
+
+            const tableTile = e.target.closest("[data-kitchen-select-table]");
+            if (tableTile) {
+                const tKey = tableTile.getAttribute("data-kitchen-select-table");
+                const tLabel = tableTile.getAttribute("data-kitchen-table-label") || tKey;
+                kitchenSelectedTarget = { type: 'table', key: tKey, label: tLabel };
+                renderKitchenPanel();
+                return;
+            }
+
+            const nonTableTile = e.target.closest("[data-kitchen-select-order]");
+            if (nonTableTile) {
+                const ordId = nonTableTile.getAttribute("data-kitchen-select-order");
+                kitchenSelectedTarget = { type: 'nontable', key: ordId };
+                renderKitchenPanel();
+                return;
+            }
+
+            const actionBtn = e.target.closest("[data-kitchen-item-id][data-kitchen-next-status]");
+            if (actionBtn) {
+                const itemId = actionBtn.getAttribute("data-kitchen-item-id");
+                const nextStatus = actionBtn.getAttribute("data-kitchen-next-status");
+                if (itemId && nextStatus) {
+                    updateKitchenDishStatus(itemId, nextStatus);
+                }
+            }
+        });
+    }
+
+    async function updateKitchenDishStatus(itemId, nextStatus) {
+        const cleanId = String(itemId || '').trim();
+        if (!cleanId || kitchenItemUpdateInFlight.has(cleanId)) return;
+
+        const targetItem = (posOrderItems || []).find(it => it && it.id === cleanId);
+        if (!targetItem) {
+            showToast("Item not found in local state. Syncing...", "error");
+            pollPosLivePulse(true);
+            return;
+        }
+
+        const prevStatus = normalizeKitchenDishStatus(targetItem.kitchenStatus);
+        const prevUpdatedAt = targetItem.kitchenUpdatedAt || null;
+        if (prevStatus === nextStatus) return;
+
+        kitchenItemUpdateInFlight.add(cleanId);
+        targetItem.kitchenStatus = nextStatus;
+        targetItem.kitchenUpdatedAt = new Date().toISOString();
+
+        // Optimistically sync parent order's KOT status locally
+        const siblingItems = (posOrderItems || []).filter(it => it && it.orderId === targetItem.orderId);
+        const optimisticDerived = deriveKitchenOrderStatus(siblingItems, nextStatus);
+        const parentKot = (posKitchenOrders || []).find(k => k && k.orderId === targetItem.orderId);
+        const prevKotStatus = parentKot ? parentKot.status : null;
+        if (parentKot) parentKot.status = optimisticDerived;
+
+        updateKitchenActiveBadge();
+        renderKitchenPanel();
+        if (currentActiveScreen === 'tables' && typeof renderTablesScreen === 'function') {
+            renderTablesScreen();
+        }
+
+        try {
+            const res = await fetch(`${API_BASE}/api/pos/kitchen/items/${encodeURIComponent(cleanId)}/status`, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${(window._cwAccessToken || "")}`,
+                    'x-store-name': getPOSStore()
+                },
+                body: JSON.stringify({
+                    status: nextStatus,
+                    store: getPOSStore()
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(data.error || `Status update failed (${res.status})`);
+            }
+            if (data.item && data.item.kitchenUpdatedAt) {
+                targetItem.kitchenUpdatedAt = data.item.kitchenUpdatedAt;
+            }
+            if (parentKot && data.derivedOrderStatus) {
+                parentKot.status = data.derivedOrderStatus;
+            }
+            window._lastLivePulseVersion = null;
+            showToast(`${targetItem.productName || 'Dish'} → ${nextStatus}`);
+        } catch (err) {
+            targetItem.kitchenStatus = prevStatus;
+            targetItem.kitchenUpdatedAt = prevUpdatedAt;
+            if (parentKot && prevKotStatus !== null) parentKot.status = prevKotStatus;
+            showToast(err.message || "Failed to update dish status", "error");
+        } finally {
+            kitchenItemUpdateInFlight.delete(cleanId);
+            updateKitchenActiveBadge();
+            renderKitchenPanel();
+            if (currentActiveScreen === 'tables' && typeof renderTablesScreen === 'function') {
+                renderTablesScreen();
+            }
+        }
+    }
+    window.updateKitchenDishStatus = updateKitchenDishStatus;
+
+    function formatKitchenShortTime(isoOrTimeStr) {
+        if (!isoOrTimeStr) return '';
+        if (/^\d{4}-\d{2}-\d{2}T/.test(String(isoOrTimeStr))) {
+            try {
+                return new Date(isoOrTimeStr).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+            } catch {
+                return '';
+            }
+        }
+        return String(isoOrTimeStr);
+    }
+
+    function renderKitchenOrderCardHtml(ord, roundIndex = null) {
+        const items = ord.items || [];
+        const derivedStatus = deriveKitchenOrderStatus(items, ord.derivedKitchenStatus);
+        const derivedClass = getKitchenStatusClass(derivedStatus);
+        const tk = window.getOrderTokenKey ? window.getOrderTokenKey(ord) : (ord.tokenNumber ? String(ord.tokenNumber).replace('#', '') : '');
+        const sourceRaw = String(ord.source || 'pos').toLowerCase();
+        const sourceClass = sourceRaw === 'qr' ? 'qr' : (sourceRaw === 'swiggy' || sourceRaw === 'zomato' ? 'delivery' : 'pos');
+        const sourceLabel = sourceRaw === 'qr' ? 'QR Order' : (sourceRaw === 'swiggy' ? 'Swiggy' : (sourceRaw === 'zomato' ? 'Zomato' : 'POS'));
+
+        const dishesHtml = items.length === 0
+            ? `<div style="font-size:0.82rem; color:var(--text-tertiary); padding:10px;">No dish line items found for this order.</div>`
+            : items.map(it => {
+                const st = normalizeKitchenDishStatus(it.kitchenStatus);
+                const stRank = KITCHEN_STATUS_RANK_MAP[st] ?? 0;
+                const stClass = getKitchenStatusClass(st);
+                const isSaving = kitchenItemUpdateInFlight.has(it.id);
+                const modsText = (it.modifiers || [])
+                    .map(m => typeof m === 'string' ? m : (m && m.name ? m.name : ''))
+                    .filter(Boolean)
+                    .join(', ');
+                const updatedLabel = it.kitchenUpdatedAt ? `Updated ${formatKitchenShortTime(it.kitchenUpdatedAt)}` : '';
+
+                const btnsHtml = KITCHEN_ACTION_STEPS.map(step => {
+                    const stepRank = KITCHEN_STATUS_RANK_MAP[step];
+                    const isActive = st === step;
+                    const isPassed = stRank > stepRank;
+                    const btnCls = `kitchen-action-btn btn-${step.toLowerCase()}${isActive ? ' active' : (isPassed ? ' step-passed' : '')}`;
+                    return `
+                        <button type="button"
+                            class="${btnCls}"
+                            data-kitchen-item-id="${escapeHTML(it.id)}"
+                            data-kitchen-next-status="${step}"
+                            ${isSaving ? 'disabled' : ''}>
+                            ${isActive ? '● ' : (isPassed ? '✓ ' : '')}${step}
+                        </button>
+                    `;
+                }).join('');
+
+                return `
+                    <div class="kitchen-dish-row status-${stClass}">
+                        <div class="kitchen-dish-top">
+                            <div style="display:flex; align-items:flex-start; gap:10px; min-width:0;">
+                                <span class="kitchen-dish-qty">${Number(it.quantity || 1)}&times;</span>
+                                <div style="min-width:0;">
+                                    <div class="kitchen-dish-name">${escapeHTML(it.productName)}</div>
+                                    ${modsText ? `<div class="kitchen-dish-mods">+ ${escapeHTML(modsText)}</div>` : ''}
+                                    ${it.instructions ? `<div class="kitchen-dish-notes">Note: ${escapeHTML(it.instructions)}</div>` : ''}
+                                </div>
+                            </div>
+                            <div style="display:flex; flex-direction:column; align-items:flex-end; gap:3px; flex-shrink:0;">
+                                <span class="kitchen-tile-badge ${stClass}">${escapeHTML(getKitchenStatusDisplayLabel(st))}</span>
+                                ${updatedLabel ? `<span style="font-size:0.66rem; color:var(--text-tertiary);">${escapeHTML(updatedLabel)}</span>` : ''}
+                            </div>
+                        </div>
+                        <div class="kitchen-dish-actions">
+                            ${btnsHtml}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+        return `
+            <div class="kitchen-order-card">
+                <div class="kitchen-order-card-head">
+                    <div class="kitchen-order-meta-group">
+                        ${roundIndex !== null ? `<strong style="font-size:0.9rem; color:var(--text-primary);">Order #${roundIndex + 1}</strong>` : `<strong style="font-size:0.9rem; color:var(--text-primary);">${escapeHTML(ord.orderType || 'Takeaway')}</strong>`}
+                        ${ord.kotNumber ? `<span class="kitchen-count-chip">${escapeHTML(ord.kotNumber)}</span>` : ''}
+                        ${tk ? `<span class="kitchen-count-chip">Token #${escapeHTML(tk)}</span>` : ''}
+                        ${ord.dToken ? `<span class="kitchen-count-chip">${escapeHTML(ord.dToken)}</span>` : ''}
+                        <span class="kitchen-source-pill ${sourceClass}">${escapeHTML(sourceLabel)}</span>
+                    </div>
+                    <div class="kitchen-order-meta-group">
+                        ${ord.time ? `<span style="font-size:0.75rem; font-weight:700; color:var(--text-tertiary);">${escapeHTML(ord.time)}</span>` : ''}
+                        <span class="kitchen-tile-badge ${derivedClass}">${escapeHTML(getKitchenStatusDisplayLabel(derivedStatus))}</span>
+                    </div>
+                </div>
+                ${ord.adminNotes ? `<div class="kitchen-dish-notes" style="margin-top:0; margin-bottom:10px;">Order Note: ${escapeHTML(ord.adminNotes)}</div>` : ''}
+                <div>${dishesHtml}</div>
+            </div>
+        `;
+    }
+
+    function renderKitchenPanel() {
+        const tablesGrid = document.getElementById("kitchenTablesGrid");
+        const nonTableList = document.getElementById("kitchenNonTableList");
+        const detailPane = document.getElementById("kitchenOrdersDetailPane");
+        if (!tablesGrid || !detailPane) return;
+        bindKitchenPanelListeners();
+
+        const storeName = getPOSStore();
+        const { storeTables, tableOrdersMap, nonTableOrders } = getKitchenOrdersData(storeName);
+
+        let activeTableCount = 0;
+        let kpiPending = 0;
+        let kpiPreparing = 0;
+        let kpiReady = 0;
+        let kpiDelivered = 0;
+
+        const tallyItems = (orders) => {
+            orders.forEach(o => {
+                (o.items || []).forEach(it => {
+                    const st = normalizeKitchenDishStatus(it.kitchenStatus);
+                    if (st === 'Pending') kpiPending++;
+                    else if (st === 'Preparing') kpiPreparing++;
+                    else if (st === 'Complete' || st === 'Dispatched') kpiReady++;
+                    else if (st === 'Delivered') kpiDelivered++;
+                });
+            });
+        };
+
+        storeTables.forEach(tbl => {
+            const ords = tableOrdersMap.get(String(tbl.name || '').toLowerCase()) || [];
+            if (ords.length > 0) {
+                activeTableCount++;
+                tallyItems(ords);
+            }
+        });
+        tallyItems(nonTableOrders);
+
+        const setElText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = String(val); };
+        setElText("kitchenKpiActiveTables", activeTableCount);
+        setElText("kitchenKpiPending", kpiPending);
+        setElText("kitchenKpiPreparing", kpiPreparing);
+        setElText("kitchenKpiReady", kpiReady);
+        setElText("kitchenKpiDelivered", kpiDelivered);
+        updateKitchenActiveBadge();
+
+        const visibleTables = storeTables.filter(tbl => {
+            const ords = tableOrdersMap.get(String(tbl.name || '').toLowerCase()) || [];
+            if (kitchenScreenFilter === 'active') return ords.length > 0;
+            if (kitchenScreenFilter === 'in_progress') {
+                return ords.some(o => (o.items || []).some(it => it.kitchenStatus === 'Pending' || it.kitchenStatus === 'Preparing'));
+            }
+            return true;
+        });
+
+        setElText("kitchenTablesCountChip", `${activeTableCount}/${storeTables.length} active`);
+        setElText("kitchenNonTableCountChip", `${nonTableOrders.length} order${nonTableOrders.length === 1 ? '' : 's'}`);
+
+        if (kitchenSelectedTarget) {
+            if (kitchenSelectedTarget.type === 'nontable') {
+                const stillExists = nonTableOrders.some(o => o.id === kitchenSelectedTarget.key);
+                if (!stillExists) kitchenSelectedTarget = null;
+            } else if (kitchenSelectedTarget.type === 'table') {
+                const stillExists = storeTables.some(t => String(t.name || '').toLowerCase() === kitchenSelectedTarget.key);
+                if (!stillExists) kitchenSelectedTarget = null;
+            }
+        }
+        if (!kitchenSelectedTarget) {
+            const firstActiveTbl = storeTables.find(t => (tableOrdersMap.get(String(t.name || '').toLowerCase()) || []).length > 0);
+            if (firstActiveTbl) {
+                kitchenSelectedTarget = { type: 'table', key: String(firstActiveTbl.name).toLowerCase(), label: firstActiveTbl.name };
+            } else if (nonTableOrders.length > 0) {
+                kitchenSelectedTarget = { type: 'nontable', key: nonTableOrders[0].id };
+            } else if (storeTables.length > 0) {
+                kitchenSelectedTarget = { type: 'table', key: String(storeTables[0].name).toLowerCase(), label: storeTables[0].name };
+            }
+        }
+
+        if (visibleTables.length === 0) {
+            tablesGrid.innerHTML = `<div style="grid-column:1 / -1; text-align:center; padding:22px 12px; color:var(--text-tertiary); font-size:0.82rem; border:1px dashed var(--border); border-radius:10px;">No tables match this filter.</div>`;
+        } else {
+            tablesGrid.innerHTML = visibleTables.map(tbl => {
+                const tKey = String(tbl.name || '').toLowerCase();
+                const ords = tableOrdersMap.get(tKey) || [];
+                const allItems = ords.flatMap(o => o.items || []);
+                const totalDishes = allItems.length;
+                const deliveredDishes = allItems.filter(it => it.kitchenStatus === 'Delivered').length;
+                const pendingDishes = allItems.filter(it => it.kitchenStatus === 'Pending').length;
+                const hasQr = ords.some(o => String(o.source || '').toLowerCase() === 'qr');
+                const hasOrders = ords.length > 0;
+                const allDelivered = hasOrders && totalDishes > 0 && deliveredDishes === totalDishes;
+                const isSelected = kitchenSelectedTarget && kitchenSelectedTarget.type === 'table' && kitchenSelectedTarget.key === tKey;
+                const derived = hasOrders ? deriveKitchenOrderStatus(allItems) : 'Empty';
+                const badgeClass = hasOrders ? getKitchenStatusClass(derived) : 'empty';
+                const badgeText = hasOrders
+                    ? (allDelivered ? 'Delivered' : (pendingDishes > 0 ? `${pendingDishes} New` : derived))
+                    : 'Empty';
+                const pct = totalDishes > 0 ? Math.round((deliveredDishes / totalDishes) * 100) : 0;
+
+                const tileCls = [
+                    'kitchen-table-tile',
+                    hasOrders ? (allDelivered ? 'all-delivered' : 'has-orders') : 'is-empty',
+                    isSelected ? 'selected' : ''
+                ].filter(Boolean).join(' ');
+
+                return `
+                    <button type="button" class="${tileCls}" data-kitchen-select-table="${escapeHTML(tKey)}" data-kitchen-table-label="${escapeHTML(tbl.name)}">
+                        <div class="kitchen-tile-top">
+                            <span class="kitchen-tile-name" style="display:inline-flex; align-items:center; gap:5px;">
+                                ${escapeHTML(tbl.name)}
+                                ${hasQr ? `<span class="kitchen-source-pill qr" style="font-size:0.58rem; padding:1px 5px;">QR</span>` : ''}
+                            </span>
+                            <span class="kitchen-tile-badge ${badgeClass}">${escapeHTML(badgeText)}</span>
+                        </div>
+                        ${hasOrders
+                            ? `
+                                <div class="kitchen-tile-meta">
+                                    <span>${ords.length} order${ords.length === 1 ? '' : 's'}</span>
+                                    <span>${deliveredDishes}/${totalDishes} done</span>
+                                </div>
+                                <div class="kitchen-progress-bar"><div class="kitchen-progress-fill" style="width:${pct}%;"></div></div>
+                            `
+                            : `<div class="kitchen-tile-meta"><span>No active orders</span></div>`
+                        }
+                    </button>
+                `;
+            }).join('');
+        }
+
+        if (nonTableList) {
+            if (nonTableOrders.length === 0) {
+                nonTableList.innerHTML = `<div style="text-align:center; padding:14px 10px; color:var(--text-tertiary); font-size:0.78rem; border:1px dashed var(--border); border-radius:10px;">No active Takeaway or Delivery orders right now.</div>`;
+            } else {
+                nonTableList.innerHTML = nonTableOrders.map(ord => {
+                    const items = ord.items || [];
+                    const totalDishes = items.length;
+                    const deliveredDishes = items.filter(it => it.kitchenStatus === 'Delivered').length;
+                    const derived = deriveKitchenOrderStatus(items, ord.derivedKitchenStatus);
+                    const badgeClass = getKitchenStatusClass(derived);
+                    const isSelected = kitchenSelectedTarget && kitchenSelectedTarget.type === 'nontable' && kitchenSelectedTarget.key === ord.id;
+                    const tk = window.getOrderTokenKey ? window.getOrderTokenKey(ord) : (ord.tokenNumber ? String(ord.tokenNumber).replace('#', '') : '');
+                    const label = `${ord.orderType || 'Takeaway'}${tk ? ` #${tk}` : (ord.dToken ? ` ${ord.dToken}` : '')}`;
+                    const pct = totalDishes > 0 ? Math.round((deliveredDishes / totalDishes) * 100) : 0;
+                    const allDone = totalDishes > 0 && deliveredDishes === totalDishes;
+
+                    return `
+                        <button type="button" class="kitchen-table-tile ${allDone ? 'all-delivered' : 'has-orders'}${isSelected ? ' selected' : ''}" data-kitchen-select-order="${escapeHTML(ord.id)}">
+                            <div class="kitchen-tile-top">
+                                <span class="kitchen-tile-name" style="font-size:0.9rem;">${escapeHTML(label)}</span>
+                                <span class="kitchen-tile-badge ${badgeClass}">${escapeHTML(getKitchenStatusDisplayLabel(derived))}</span>
+                            </div>
+                            <div class="kitchen-tile-meta">
+                                <span>${escapeHTML(ord.time || '')}${ord.status === 'Active' ? ' • Unbilled' : ''}</span>
+                                <span>${deliveredDishes}/${totalDishes} done</span>
+                            </div>
+                            <div class="kitchen-progress-bar"><div class="kitchen-progress-fill" style="width:${pct}%;"></div></div>
+                        </button>
+                    `;
+                }).join('');
+            }
+        }
+
+        if (!kitchenSelectedTarget) {
+            detailPane.innerHTML = `
+                <div class="kitchen-empty-state">
+                    <i data-lucide="chef-hat" style="width:42px; height:42px; opacity:0.5;"></i>
+                    <strong style="font-size:1.05rem; color:var(--text-primary);">Select a Table</strong>
+                    <span style="font-size:0.84rem;">Click any table on the left to view its active orders and update dish statuses.</span>
+                </div>
+            `;
+        } else if (kitchenSelectedTarget.type === 'table') {
+            const selectedOrders = tableOrdersMap.get(kitchenSelectedTarget.key) || [];
+            const allItems = selectedOrders.flatMap(o => o.items || []);
+            const totalDishes = allItems.length;
+            const deliveredCount = allItems.filter(it => it.kitchenStatus === 'Delivered').length;
+            const overallStatus = selectedOrders.length > 0 ? deriveKitchenOrderStatus(allItems) : 'Empty';
+            const overallCls = selectedOrders.length > 0 ? getKitchenStatusClass(overallStatus) : 'empty';
+
+            if (selectedOrders.length === 0) {
+                detailPane.innerHTML = `
+                    <div class="kitchen-detail-header">
+                        <div>
+                            <div class="kitchen-detail-title">
+                                <span>${escapeHTML(kitchenSelectedTarget.label)}</span>
+                                <span class="kitchen-tile-badge empty">No Active Orders</span>
+                            </div>
+                            <div class="kitchen-detail-sub">New POS or QR orders for this table will appear here automatically.</div>
+                        </div>
+                    </div>
+                    <div class="kitchen-empty-state">
+                        <i data-lucide="utensils" style="width:38px; height:38px; opacity:0.45;"></i>
+                        <strong style="font-size:0.98rem; color:var(--text-primary);">No orders on ${escapeHTML(kitchenSelectedTarget.label)} yet</strong>
+                        <span style="font-size:0.82rem;">When guests or cashiers place an order for this table, every dish will show up here for tracking.</span>
+                    </div>
+                `;
+            } else {
+                detailPane.innerHTML = `
+                    <div class="kitchen-detail-header">
+                        <div>
+                            <div class="kitchen-detail-title">
+                                <span>${escapeHTML(kitchenSelectedTarget.label)}</span>
+                                <span class="kitchen-tile-badge ${overallCls}">${escapeHTML(getKitchenStatusDisplayLabel(overallStatus))}</span>
+                            </div>
+                            <div class="kitchen-detail-sub">
+                                ${selectedOrders.length} active order${selectedOrders.length === 1 ? '' : 's'} &bull; ${deliveredCount}/${totalDishes} dish${totalDishes === 1 ? '' : 'es'} delivered &bull; Stays on table until Final Bill is paid
+                            </div>
+                        </div>
+                    </div>
+                    ${selectedOrders.map((ord, idx) => renderKitchenOrderCardHtml(ord, idx)).join('')}
+                `;
+            }
+        } else {
+            const ord = nonTableOrders.find(o => o.id === kitchenSelectedTarget.key);
+            if (!ord) {
+                detailPane.innerHTML = `
+                    <div class="kitchen-empty-state">
+                        <i data-lucide="shopping-bag" style="width:38px; height:38px; opacity:0.45;"></i>
+                        <strong style="font-size:0.98rem; color:var(--text-primary);">Order Completed</strong>
+                        <span style="font-size:0.82rem;">Select another table or Takeaway/Delivery order from the left.</span>
+                    </div>
+                `;
+            } else {
+                const tk = window.getOrderTokenKey ? window.getOrderTokenKey(ord) : (ord.tokenNumber ? String(ord.tokenNumber).replace('#', '') : '');
+                const titleLabel = `${ord.orderType || 'Takeaway'}${tk ? ` • Token #${tk}` : (ord.dToken ? ` • ${ord.dToken}` : '')}`;
+                const allItems = ord.items || [];
+                const deliveredCount = allItems.filter(it => it.kitchenStatus === 'Delivered').length;
+                const overallStatus = deriveKitchenOrderStatus(allItems, ord.derivedKitchenStatus);
+                detailPane.innerHTML = `
+                    <div class="kitchen-detail-header">
+                        <div>
+                            <div class="kitchen-detail-title">
+                                <span>${escapeHTML(titleLabel)}</span>
+                                <span class="kitchen-tile-badge ${getKitchenStatusClass(overallStatus)}">${escapeHTML(getKitchenStatusDisplayLabel(overallStatus))}</span>
+                            </div>
+                            <div class="kitchen-detail-sub">
+                                ${deliveredCount}/${allItems.length} dish${allItems.length === 1 ? '' : 'es'} delivered${ord.status === 'Active' ? ' • Unbilled (stays until Final Bill is paid)' : ' • Paid order awaiting delivery'}
+                            </div>
+                        </div>
+                    </div>
+                    ${renderKitchenOrderCardHtml(ord, null)}
+                `;
+            }
+        }
+
+        if (window.lucide) window.lucide.createIcons();
+    }
+    window.renderKitchenPanel = renderKitchenPanel;
 
     async function processPayment(paymentMethod, splitCashAmount = 0, splitUpiAmount = 0) {
         if (posCart.length === 0) {
@@ -15688,17 +16375,21 @@ function initApp() {
 
             // Push order to local lists
             posOrders.push(orderObj);
-            (orderObj.items || []).forEach(item => {
+            (orderObj.items || []).forEach((item, idx) => {
                 posOrderItems.push({
+                    id: item.id || `${orderObj.id}-item-${idx}`,
                     orderId: orderObj.id,
                     productId: item.productId,
                     productName: item.productName || item.name,
                     quantity: item.quantity,
                     price: item.price,
                     modifiers: typeof item.modifiers === 'string' ? item.modifiers : JSON.stringify(item.modifiers || []),
-                    instructions: item.instructions || ''
+                    instructions: item.instructions || '',
+                    kitchenStatus: item.kitchenStatus || 'Pending'
                 });
             });
+            if (typeof updateKitchenActiveBadge === 'function') updateKitchenActiveBadge();
+            if (currentActiveScreen === 'kitchen' && typeof renderKitchenPanel === 'function') renderKitchenPanel();
 
             // Mark table occupied locally if Dine In table assigned
             if (orderObj.tableName && typeof posTables !== 'undefined' && Array.isArray(posTables)) {
